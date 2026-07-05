@@ -46,6 +46,30 @@ def _second_12m_row(income_statement_rows) -> Optional[dict]:
     return None
 
 
+def _income_statement_rows(yq, ticker):
+    """yahooquery's income_statement is a *method* in current versions; call
+    it if callable, else fall back to attribute access (for compatibility).
+    Returns a per-ticker list of period rows or None."""
+    inc = yq.income_statement
+    if callable(inc):
+        try:
+            inc = inc()
+        except Exception:
+            return None
+    # inc is now typically a DataFrame indexed by (symbol, asOfDate) or similar.
+    if hasattr(inc, 'columns'):
+        try:
+            df = inc.loc[ticker] if ticker in inc.index.get_level_values(0) else None
+            if df is None or df.empty:
+                return None
+            return df.to_dict('records')
+        except Exception:
+            return None
+    if isinstance(inc, dict):
+        return inc.get(ticker)
+    return None
+
+
 def extract_ticker_row(
     yq: Ticker,
     ticker: str,
@@ -53,27 +77,58 @@ def extract_ticker_row(
     volume_20d_avg: Optional[float],
     price_1y_ago: Optional[float],
 ) -> dict:
-    """Pull all fields for one ticker into a normalisation-ready dict."""
+    """Pull all fields for one ticker into a normalisation-ready dict.
+
+    Primary sources (present on almost every ticker):
+      - `financial_data` — currentPrice, totalRevenue (TTM), ebitda (TTM)
+      - `key_stats`      — forwardEps, bookValue, enterpriseValue, shares/float short
+      - `summary_detail` — averageVolume
+      - `asset_profile`  — sector
+      - `price` endpoint — regularMarketPrice fallback
+    Historical values (revenue/eps 1y ago) come from income_statement().
+    """
     ap = _safe_get(yq.asset_profile, ticker) or {}
     ks = _safe_get(yq.key_stats, ticker) or {}
-    inc = _safe_get(yq.income_statement, ticker)
     sd = _safe_get(yq.summary_detail, ticker) or {}
+    fd = _safe_get(yq.financial_data, ticker) or {}
+    pr = _safe_get(yq.price, ticker) or {}
 
-    ttm = _first_ttm_row(inc) or {}
-    prior = _second_12m_row(inc) or {}
+    # Price: prefer financial_data.currentPrice, fall back to price.regularMarketPrice
+    price = None
+    if isinstance(fd, dict):
+        price = fd.get('currentPrice')
+    if price is None and isinstance(pr, dict):
+        price = pr.get('regularMarketPrice')
+
+    # TTM revenue / ebitda from financial_data
+    revenue_ttm = fd.get('totalRevenue') if isinstance(fd, dict) else None
+    ebitda_ttm = fd.get('ebitda') if isinstance(fd, dict) else None
+
+    # Historical TTM revenue / eps from income_statement (if reachable)
+    inc_rows = _income_statement_rows(yq, ticker)
+    ttm_row = _first_ttm_row(inc_rows) or {}
+    prior_row = _second_12m_row(inc_rows) or {}
+    # Use inc_row TTM revenue only if financial_data didn't have it
+    if revenue_ttm is None:
+        revenue_ttm = ttm_row.get('TotalRevenue')
+    if ebitda_ttm is None:
+        ebitda_ttm = ttm_row.get('EBITDA')
+    eps_ttm = ttm_row.get('DilutedEPS')
+    revenue_1y_ago = prior_row.get('TotalRevenue')
+    eps_1y_ago = prior_row.get('DilutedEPS')
 
     return {
         'ticker': ticker,
         'sector': ap.get('sector') if isinstance(ap, dict) else None,
-        'price': sd.get('regularMarketPrice') if isinstance(sd, dict) else None,
+        'price': price,
         'forward_eps': ks.get('forwardEps') if isinstance(ks, dict) else None,
-        'revenue_ttm': ttm.get('TotalRevenue'),
-        'revenue_ttm_1y_ago': prior.get('TotalRevenue'),
-        'eps_ttm': ttm.get('DilutedEPS'),
-        'eps_ttm_1y_ago': prior.get('DilutedEPS'),
+        'revenue_ttm': revenue_ttm,
+        'revenue_ttm_1y_ago': revenue_1y_ago,
+        'eps_ttm': eps_ttm,
+        'eps_ttm_1y_ago': eps_1y_ago,
         'book_value_per_share': ks.get('bookValue') if isinstance(ks, dict) else None,
         'enterprise_value': ks.get('enterpriseValue') if isinstance(ks, dict) else None,
-        'ebitda_ttm': ttm.get('EBITDA'),
+        'ebitda_ttm': ebitda_ttm,
         'shares_short': ks.get('sharesShort') if isinstance(ks, dict) else None,
         'float_shares': ks.get('floatShares') if isinstance(ks, dict) else None,
         'avg_daily_volume_30d': sd.get('averageVolume') if isinstance(sd, dict) else None,
