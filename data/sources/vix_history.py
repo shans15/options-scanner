@@ -22,6 +22,13 @@ def fetch_vix_daily(days: int = 120) -> pd.Series:
         raise RuntimeError(f'unexpected VIX columns: {list(df.columns)}')
     s = df['close'].dropna()
     s.name = 'close'
+    # Normalize to tz-aware UTC so downstream tz-aware comparisons work.
+    idx = pd.DatetimeIndex(s.index)
+    if idx.tz is None:
+        idx = idx.tz_localize('UTC')
+    else:
+        idx = idx.tz_convert('UTC')
+    s.index = idx
     return s
 
 

@@ -91,40 +91,56 @@ def fetch_intraday_history_5m(
 ) -> pd.DataFrame:
     """Fetch up to `days` calendar days of 5-min OHLCV bars from Schwab.
 
-    Uses periodType='month' + frequencyType='minute' + frequency=5 with
-    explicit startDate/endDate in ms epochs, which per Schwab docs allows
-    up to ~240 calendar days of minute data.
+    Schwab's pricehistory with frequencyType=minute REQUIRES periodType=day
+    and only allows period in {1,2,3,4,5,10}. To cover more than 10 days,
+    we chunk into 10-day windows with explicit startDate/endDate epoch-ms.
 
-    Returns lowercase OHLCV DataFrame indexed by UTC DatetimeIndex.
-    Raises RuntimeError with a diagnostic message on failure — the caller
-    is responsible for any fallback logic.
+    Returns lowercase OHLCV DataFrame indexed by tz-aware UTC DatetimeIndex.
+    Raises RuntimeError with diagnostic message on total failure.
     """
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    start_ms = now_ms - days * 24 * 60 * 60 * 1000
-    params = {
-        'symbol': ticker,
-        'periodType': 'month',
-        'frequencyType': 'minute',
-        'frequency': 5,
-        'startDate': start_ms,
-        'endDate': now_ms,
-        'needExtendedHoursData': 'false',
-    }
-    try:
-        payload = schwab._request('/pricehistory', params=params)
-    except Exception as exc:
-        raise RuntimeError(f'Schwab pricehistory request failed for {ticker}: {exc}') from exc
-    candles = payload.get('candles') or []
-    if not candles:
+    end_ms_now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    chunk_days = 10
+    day_ms = 24 * 60 * 60 * 1000
+    all_dfs: list[pd.DataFrame] = []
+    end_ms = end_ms_now
+    remaining = days
+    while remaining > 0:
+        span = min(chunk_days, remaining)
+        start_ms = end_ms - span * day_ms
+        params = {
+            'symbol': ticker,
+            'periodType': 'day',
+            'frequencyType': 'minute',
+            'frequency': 5,
+            'startDate': start_ms,
+            'endDate': end_ms,
+            'needExtendedHoursData': 'false',
+        }
+        try:
+            payload = schwab._request('/pricehistory', params=params)
+        except Exception as exc:
+            raise RuntimeError(f'Schwab pricehistory chunk failed for {ticker}: {exc}') from exc
+        candles = payload.get('candles') or []
+        if candles:
+            all_dfs.append(_candles_to_df(candles))
+        # advance to the previous window
+        end_ms = start_ms
+        remaining -= span
+    if not all_dfs:
         raise RuntimeError(
-            f'fetch_intraday_history_5m: no candles returned for {ticker} '
-            f'(days={days}, startDate={start_ms}, endDate={now_ms})'
+            f'fetch_intraday_history_5m: no candles across any chunk for {ticker} (days={days})'
         )
-    return _candles_to_df(candles)
+    combined = pd.concat(all_dfs).sort_index()
+    # de-duplicate any overlap at chunk boundaries
+    combined = combined[~combined.index.duplicated(keep='first')]
+    return combined
 
 
 def _fetch_history_from_yahooquery(ticker: str, days: int = 60) -> pd.DataFrame:
-    """yahooquery fallback for multi-day history (caps at ~60 days for 5-min bars)."""
+    """yahooquery fallback for multi-day history (caps at ~60 days for 5-min bars).
+
+    Returns a tz-aware UTC DatetimeIndex so downstream tz-comparison never fails.
+    """
     from yahooquery import Ticker
     period = f'{min(days, 60)}d'
     yq = Ticker(ticker)
@@ -134,6 +150,16 @@ def _fetch_history_from_yahooquery(ticker: str, days: int = 60) -> pd.DataFrame:
     df = hist.rename(columns=str.lower)[['open', 'high', 'low', 'close', 'volume']].copy()
     if isinstance(df.index, pd.MultiIndex):
         df = df.xs(ticker, level=0) if ticker in df.index.get_level_values(0) else df.droplevel(0)
+    # yahooquery intraday index is tz-naive US/Eastern; localize then convert to UTC.
+    idx = pd.DatetimeIndex(df.index)
+    if idx.tz is None:
+        try:
+            idx = idx.tz_localize('US/Eastern', ambiguous='NaT', nonexistent='shift_forward')
+        except Exception:
+            idx = idx.tz_localize('UTC')
+    df.index = idx.tz_convert('UTC')
+    # drop any NaT rows introduced by ambiguous/nonexistent localization
+    df = df[~df.index.isna()]
     return df
 
 

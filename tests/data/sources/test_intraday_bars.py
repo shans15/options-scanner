@@ -72,25 +72,28 @@ def test_fetch_intraday_bars_5m_falls_back_to_yahooquery_on_schwab_failure():
     assert len(df) == 1
 
 
-def test_fetch_intraday_history_5m_calls_correct_endpoint():
+def test_fetch_intraday_history_5m_chunks_into_10day_windows():
+    """Schwab minute pricehistory requires periodType='day' with max period=10.
+    For 90 days we expect 9 chunked calls covering 10 days each."""
     schwab = MagicMock()
     schwab._request = MagicMock(return_value=_schwab_pricehistory_response(78))
     from data.sources.intraday_bars import fetch_intraday_history_5m
     fetch_intraday_history_5m(schwab, 'SPY', days=90)
-    schwab._request.assert_called_once()
-    path = schwab._request.call_args[0][0]
-    params = schwab._request.call_args[1].get('params') or schwab._request.call_args[0][1]
-    assert 'pricehistory' in path
+    # 90 days / 10 per chunk = 9 chunked calls
+    assert schwab._request.call_count == 9
+    # Verify the first call's params
+    first_call = schwab._request.call_args_list[0]
+    params = first_call.kwargs.get('params') or first_call.args[1]
     assert params['symbol'] == 'SPY'
-    assert params['periodType'] == 'month'
+    assert params['periodType'] == 'day'
     assert params['frequencyType'] == 'minute'
     assert params['frequency'] == 5
     assert 'startDate' in params
     assert 'endDate' in params
-    # startDate should be ~90 days before endDate
-    days_diff_ms = params['endDate'] - params['startDate']
-    days_diff = days_diff_ms / (1000 * 60 * 60 * 24)
-    assert 89 <= days_diff <= 91
+    # Each chunk spans ~10 days
+    span_ms = params['endDate'] - params['startDate']
+    span_days = span_ms / (1000 * 60 * 60 * 24)
+    assert 9.5 <= span_days <= 10.5
 
 
 def test_fetch_intraday_history_5m_raises_on_empty():
