@@ -192,7 +192,7 @@ def walk_forward_daily(
 
         comp = swing_composite_score(bb_f, rsi_f, gex_f, trend_f)
 
-        if comp.composite < 60.0:
+        if comp.composite < 55.0:
             continue
 
         direction = resolve_direction_daily(bb_f, rsi_f)

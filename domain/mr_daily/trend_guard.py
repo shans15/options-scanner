@@ -5,7 +5,9 @@ A strong sustained directional trend makes mean-reversion setups dangerous
 linear least-squares fit to 50 daily log-close values and returns a hard-
 block penalty when the slope exceeds the configured threshold.
 
-Default threshold: 0.30% per day ≈ 7.5% per month ≈ strong trend.
+Default threshold: 0.50% per day ≈ 12.5% per month ≈ strong sustained trend.
+(Tuned up from 0.30% after backtest showed too many defensibly-trending
+mega-caps were fully blocked, leaving only 13 signals in 400 days.)
 
 Blocking mechanic:
     composite = max(0, raw_composite - penalty)
@@ -43,7 +45,7 @@ def trend_slope_50d(closes: pd.Series) -> Optional[float]:
 
 def trend_guard(
     closes: pd.Series,
-    slope_threshold_pct_per_day: float = 0.30,
+    slope_threshold_pct_per_day: float = 0.50,
 ) -> TrendGuardFactor:
     """Evaluate whether the 50-day trend is strong enough to block signals.
 
@@ -53,7 +55,7 @@ def trend_guard(
         Daily close series, oldest first.
     slope_threshold_pct_per_day:
         If |slope| exceeds this (in % per day), set is_blocking=True.
-        Default 0.30% ≈ ~7.5% per month.
+        Default 0.50% ≈ ~12.5% per month.
 
     Returns
     -------

@@ -25,16 +25,16 @@ def test_grade_swing_high_above_75():
     assert grade_swing(90.0) == 'HIGH_SWING'
 
 
-def test_grade_swing_medium_at_60():
-    assert grade_swing(60.0) == 'MEDIUM_SWING'
+def test_grade_swing_medium_at_55():
+    assert grade_swing(55.0) == 'MEDIUM_SWING'
 
 
 def test_grade_swing_medium_at_74():
     assert grade_swing(74.9) == 'MEDIUM_SWING'
 
 
-def test_grade_swing_no_swing_below_60():
-    assert grade_swing(59.9) == 'NO_SWING'
+def test_grade_swing_no_swing_below_55():
+    assert grade_swing(54.9) == 'NO_SWING'
 
 
 def test_grade_swing_no_swing_at_zero():
@@ -45,8 +45,8 @@ def test_grade_swing_boundary_exactly_75():
     assert grade_swing(75.0) == 'HIGH_SWING'
 
 
-def test_grade_swing_boundary_exactly_60():
-    assert grade_swing(60.0) == 'MEDIUM_SWING'
+def test_grade_swing_boundary_exactly_55():
+    assert grade_swing(55.0) == 'MEDIUM_SWING'
 
 
 # ── resolve_direction_daily ──────────────────────────────────────────────────

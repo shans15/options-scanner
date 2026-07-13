@@ -2,8 +2,11 @@
 
 Thresholds:
     >= 75  → HIGH_SWING
-    60-74  → MEDIUM_SWING
-    < 60   → NO_SWING
+    55-74  → MEDIUM_SWING
+    < 55   → NO_SWING
+
+(MEDIUM lower bound tuned from 60 to 55 after backtest showed only 13
+signals in 400 days at the stricter cutoff.)
 
 Direction reconciliation uses Bollinger + RSI (same mode logic as intraday):
     both agree     → use it
@@ -22,7 +25,7 @@ def grade_swing(composite: float) -> SwingGrade:
     """Map a 0-100 composite to a swing grade."""
     if composite >= 75.0:
         return 'HIGH_SWING'
-    if composite >= 60.0:
+    if composite >= 55.0:
         return 'MEDIUM_SWING'
     return 'NO_SWING'
 
