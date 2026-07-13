@@ -70,3 +70,42 @@ def test_fetch_intraday_bars_5m_falls_back_to_yahooquery_on_schwab_failure():
         df = fetch_intraday_bars_5m(schwab, 'SPY')
     m.assert_called_once_with('SPY')
     assert len(df) == 1
+
+
+def test_fetch_intraday_history_5m_calls_correct_endpoint():
+    schwab = MagicMock()
+    schwab._request = MagicMock(return_value=_schwab_pricehistory_response(78))
+    from data.sources.intraday_bars import fetch_intraday_history_5m
+    fetch_intraday_history_5m(schwab, 'SPY', days=90)
+    schwab._request.assert_called_once()
+    path = schwab._request.call_args[0][0]
+    params = schwab._request.call_args[1].get('params') or schwab._request.call_args[0][1]
+    assert 'pricehistory' in path
+    assert params['symbol'] == 'SPY'
+    assert params['periodType'] == 'month'
+    assert params['frequencyType'] == 'minute'
+    assert params['frequency'] == 5
+    assert 'startDate' in params
+    assert 'endDate' in params
+    # startDate should be ~90 days before endDate
+    days_diff_ms = params['endDate'] - params['startDate']
+    days_diff = days_diff_ms / (1000 * 60 * 60 * 24)
+    assert 89 <= days_diff <= 91
+
+
+def test_fetch_intraday_history_5m_raises_on_empty():
+    from data.sources.intraday_bars import fetch_intraday_history_5m
+    schwab = MagicMock()
+    schwab._request = MagicMock(return_value={'symbol': 'SPY', 'candles': []})
+    with pytest.raises(RuntimeError):
+        fetch_intraday_history_5m(schwab, 'SPY', days=90)
+
+
+def test_fetch_intraday_history_5m_with_fallback_returns_empty_df_on_total_failure():
+    from data.sources.intraday_bars import fetch_intraday_history_5m_with_fallback
+    schwab = MagicMock()
+    schwab._request = MagicMock(side_effect=RuntimeError('schwab down'))
+    with patch('data.sources.intraday_bars._fetch_history_from_yahooquery',
+               side_effect=RuntimeError('yahoo down')):
+        df = fetch_intraday_history_5m_with_fallback(schwab, 'SPY', days=90)
+    assert df.empty

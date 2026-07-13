@@ -91,15 +91,15 @@ def test_walk_forward_returns_list_of_backtest_trades():
 def test_aggregate_metrics_computes_win_rate_by_bucket():
     trades = [
         BacktestTrade(ticker='SPY', ts='2026-07-01T10:00:00Z',
-                      mr_score=80.0, direction='FADE_UP',
+                      regime='POSITIVE', mr_score=80.0, direction='FADE_UP',
                       entry_price=105.0, target_price=100.0, stop_price=106.6,
                       outcome='win', forward_return_pct=-4.5),
         BacktestTrade(ticker='SPY', ts='2026-07-01T13:00:00Z',
-                      mr_score=78.0, direction='FADE_DOWN',
+                      regime='POSITIVE', mr_score=78.0, direction='FADE_DOWN',
                       entry_price=100.0, target_price=105.0, stop_price=98.5,
                       outcome='loss', forward_return_pct=-1.5),
         BacktestTrade(ticker='QQQ', ts='2026-07-02T10:00:00Z',
-                      mr_score=65.0, direction='FADE_UP',
+                      regime='NEGATIVE', mr_score=65.0, direction='FADE_UP',
                       entry_price=350.0, target_price=345.0, stop_price=355.0,
                       outcome='win', forward_return_pct=-1.4),
     ]
@@ -108,3 +108,67 @@ def test_aggregate_metrics_computes_win_rate_by_bucket():
     assert m['high_mr']['wins'] == 1
     assert m['high_mr']['win_rate'] == pytest.approx(0.5, abs=0.01)
     assert m['medium_mr']['n'] == 1
+
+
+def test_aggregate_metrics_produces_per_ticker_breakdown():
+    trades = [
+        BacktestTrade(ticker='SPY', ts='2026-07-01T14:00:00Z',
+                      regime='POSITIVE', mr_score=80.0, direction='FADE_UP',
+                      entry_price=105.0, target_price=100.0, stop_price=106.6,
+                      outcome='win', forward_return_pct=-4.5),
+        BacktestTrade(ticker='SPY', ts='2026-07-01T17:00:00Z',
+                      regime='POSITIVE', mr_score=78.0, direction='FADE_DOWN',
+                      entry_price=100.0, target_price=105.0, stop_price=98.5,
+                      outcome='loss', forward_return_pct=-1.5),
+        BacktestTrade(ticker='QQQ', ts='2026-07-02T14:00:00Z',
+                      regime='NEGATIVE', mr_score=65.0, direction='FADE_UP',
+                      entry_price=350.0, target_price=345.0, stop_price=355.0,
+                      outcome='win', forward_return_pct=-1.4),
+    ]
+    m = aggregate_metrics(trades)
+    assert 'by_ticker' in m
+    assert m['by_ticker']['SPY']['n'] == 2
+    assert m['by_ticker']['SPY']['wins'] == 1
+    assert m['by_ticker']['SPY']['win_rate'] == pytest.approx(0.5)
+    assert m['by_ticker']['QQQ']['n'] == 1
+
+
+def test_aggregate_metrics_splits_by_regime():
+    trades = [
+        BacktestTrade(ticker='SPY', ts='2026-07-01T14:00:00Z',
+                      regime='POSITIVE', mr_score=80.0, direction='FADE_UP',
+                      entry_price=105.0, target_price=100.0, stop_price=106.6,
+                      outcome='win', forward_return_pct=-4.5),
+        BacktestTrade(ticker='SPY', ts='2026-07-02T14:00:00Z',
+                      regime='NEGATIVE', mr_score=80.0, direction='FADE_UP',
+                      entry_price=105.0, target_price=100.0, stop_price=106.6,
+                      outcome='loss', forward_return_pct=+1.5),
+    ]
+    m = aggregate_metrics(trades)
+    assert 'by_regime' in m
+    assert m['by_regime']['POSITIVE']['high_mr']['n'] == 1
+    assert m['by_regime']['POSITIVE']['high_mr']['wins'] == 1
+    assert m['by_regime']['NEGATIVE']['high_mr']['wins'] == 0
+
+
+def test_aggregate_metrics_splits_by_hour_bucket():
+    """UTC 14:00 = ET 10:00 (morning); UTC 17:00 = ET 13:00 (midday); UTC 19:00 = ET 15:00 (afternoon)."""
+    trades = [
+        BacktestTrade(ticker='SPY', ts='2026-07-01T14:00:00Z',
+                      regime='POSITIVE', mr_score=80.0, direction='FADE_UP',
+                      entry_price=105.0, target_price=100.0, stop_price=106.6,
+                      outcome='win', forward_return_pct=-4.5),
+        BacktestTrade(ticker='SPY', ts='2026-07-01T17:00:00Z',
+                      regime='POSITIVE', mr_score=80.0, direction='FADE_UP',
+                      entry_price=105.0, target_price=100.0, stop_price=106.6,
+                      outcome='loss', forward_return_pct=+1.5),
+        BacktestTrade(ticker='SPY', ts='2026-07-01T19:00:00Z',
+                      regime='POSITIVE', mr_score=80.0, direction='FADE_UP',
+                      entry_price=105.0, target_price=100.0, stop_price=106.6,
+                      outcome='win', forward_return_pct=-4.5),
+    ]
+    m = aggregate_metrics(trades)
+    assert 'by_hour_bucket' in m
+    assert m['by_hour_bucket']['morning']['n'] == 1
+    assert m['by_hour_bucket']['midday']['n'] == 1
+    assert m['by_hour_bucket']['afternoon']['n'] == 1

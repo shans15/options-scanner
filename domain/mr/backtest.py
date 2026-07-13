@@ -26,6 +26,7 @@ Outcome = Literal['win', 'loss', 'timeout']
 class BacktestTrade:
     ticker: str
     ts: str                    # ISO timestamp
+    regime: str                # POSITIVE / NEGATIVE / UNKNOWN
     mr_score: float
     direction: str
     entry_price: float
@@ -152,6 +153,7 @@ def walk_forward(
             trades.append(BacktestTrade(
                 ticker=ticker,
                 ts=ts,
+                regime=regime,
                 mr_score=comp.composite,
                 direction=direction,
                 entry_price=spot,
@@ -163,21 +165,119 @@ def walk_forward(
     return trades
 
 
+def _empty_bucket() -> dict:
+    return {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0, 'win_rate': 0.0}
+
+
+def _finalize_bucket(b: dict) -> dict:
+    b['win_rate'] = (b['wins'] / b['n']) if b['n'] > 0 else 0.0
+    return b
+
+
+def _hour_bucket(ts_iso: str) -> str:
+    """Map UTC ISO timestamp to morning/midday/afternoon bucket using US/Eastern."""
+    import re
+    from datetime import datetime, timezone
+    ts_clean = re.sub(r'Z$', '+00:00', ts_iso)
+    dt_utc = datetime.fromisoformat(ts_clean)
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    try:
+        import zoneinfo
+        eastern = zoneinfo.ZoneInfo('America/New_York')
+    except ImportError:
+        import pytz
+        eastern = pytz.timezone('America/New_York')
+    dt_et = dt_utc.astimezone(eastern)
+    h = dt_et.hour
+    if 10 <= h < 12:
+        return 'morning'
+    if 12 <= h < 14:
+        return 'midday'
+    if 14 <= h < 16:
+        return 'afternoon'
+    return 'other'
+
+
 def aggregate_metrics(trades: list) -> dict:
-    """Aggregate per-bucket win rate + count."""
+    """Aggregate per-bucket win rate + count, with per-ticker, regime, and time-of-day splits."""
     buckets = {
         'high_mr': {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
         'medium_mr': {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
     }
+    by_ticker: dict = {}
+    by_regime: dict = {}
+    by_hour_bucket: dict = {
+        'morning': {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
+        'midday':  {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
+        'afternoon': {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
+        'other': {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
+    }
+
     for t in trades:
-        b = 'high_mr' if t.mr_score >= 75.0 else 'medium_mr'
-        buckets[b]['n'] += 1
+        b_key = 'high_mr' if t.mr_score >= 75.0 else 'medium_mr'
+        b = buckets[b_key]
+        b['n'] += 1
         if t.outcome == 'win':
-            buckets[b]['wins'] += 1
+            b['wins'] += 1
         elif t.outcome == 'loss':
-            buckets[b]['losses'] += 1
+            b['losses'] += 1
         else:
-            buckets[b]['timeouts'] += 1
+            b['timeouts'] += 1
+
+        # Per-ticker
+        ticker = t.ticker
+        if ticker not in by_ticker:
+            by_ticker[ticker] = {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0}
+        by_ticker[ticker]['n'] += 1
+        if t.outcome == 'win':
+            by_ticker[ticker]['wins'] += 1
+        elif t.outcome == 'loss':
+            by_ticker[ticker]['losses'] += 1
+        else:
+            by_ticker[ticker]['timeouts'] += 1
+
+        # By regime
+        regime = getattr(t, 'regime', 'UNKNOWN') or 'UNKNOWN'
+        if regime not in by_regime:
+            by_regime[regime] = {
+                'high_mr': {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
+                'medium_mr': {'n': 0, 'wins': 0, 'losses': 0, 'timeouts': 0},
+            }
+        rb = by_regime[regime][b_key]
+        rb['n'] += 1
+        if t.outcome == 'win':
+            rb['wins'] += 1
+        elif t.outcome == 'loss':
+            rb['losses'] += 1
+        else:
+            rb['timeouts'] += 1
+
+        # By hour bucket
+        hb_key = _hour_bucket(t.ts)
+        hb = by_hour_bucket[hb_key]
+        hb['n'] += 1
+        if t.outcome == 'win':
+            hb['wins'] += 1
+        elif t.outcome == 'loss':
+            hb['losses'] += 1
+        else:
+            hb['timeouts'] += 1
+
+    # Finalize win_rates
     for b in buckets.values():
         b['win_rate'] = (b['wins'] / b['n']) if b['n'] > 0 else 0.0
-    return buckets
+    for tb in by_ticker.values():
+        tb['win_rate'] = (tb['wins'] / tb['n']) if tb['n'] > 0 else 0.0
+    for regime_buckets in by_regime.values():
+        for rb in regime_buckets.values():
+            rb['win_rate'] = (rb['wins'] / rb['n']) if rb['n'] > 0 else 0.0
+    for hb in by_hour_bucket.values():
+        hb['win_rate'] = (hb['wins'] / hb['n']) if hb['n'] > 0 else 0.0
+
+    return {
+        **buckets,
+        'by_ticker': by_ticker,
+        'by_regime': by_regime,
+        'by_hour_bucket': by_hour_bucket,
+    }

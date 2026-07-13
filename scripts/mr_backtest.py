@@ -30,31 +30,52 @@ def load_universe(path: str) -> list:
     return [t.upper() for t in data['tickers']]
 
 
-def build_loader(days: int):
-    """Return a loader(ticker) → (bars_df, vix_series) closure that pulls
-    the last `days` calendar days of 5-min bars and matching VIX from cache."""
+def build_loader(days: int = 90):
+    """Return loader(ticker) → (bars_5m_df, vix_series_aligned_to_bars).
+
+    - bars: fetched via fetch_intraday_history_5m_with_fallback (Schwab primary,
+      yahooquery fallback, both cached to cache/mr/{ticker}_5m_{days}d_{today}.parquet)
+    - vix_series: daily VIX close (from load_or_fetch_vix_daily) forward-filled
+      onto every 5-min bar timestamp
+    """
     from data.sources.factory import default_sources
-    from data.sources.historical_intraday import load_or_fetch_history
-    from data.sources.intraday_bars import fetch_intraday_bars_5m
+    from data.sources.intraday_bars import fetch_intraday_history_5m_with_fallback
+    from data.sources.vix_history import load_or_fetch_vix_daily
+    from datetime import date
     import pandas as pd
 
     sources = default_sources()
     schwab = next((s for s in sources if s.__class__.__name__ == 'SchwabSource'), sources[0])
     cache_dir = Path('cache/mr')
+    cache_dir.mkdir(parents=True, exist_ok=True)
 
-    def _fetch_month(ticker: str, ym: str):
-        # v1 fallback: fetch what schwab returns today; production version
-        # would iterate day-by-day through the month via periodType=day&startDate
-        return fetch_intraday_bars_5m(schwab, ticker)
+    # Pre-fetch VIX once (it's shared across all tickers)
+    try:
+        vix_daily = load_or_fetch_vix_daily(cache_dir, days=days + 30)
+    except Exception as exc:
+        print(f'WARN: VIX unavailable ({exc}); using constant 16 fallback')
+        vix_daily = None
 
     def loader(ticker: str):
-        now = datetime.now(timezone.utc)
-        # v1 backtest: single-month window; wider windows require enhanced fetcher
-        ym = now.strftime('%Y-%m')
-        bars = load_or_fetch_history(cache_dir, ticker, ym, _fetch_month)
-        # No VIX cache yet — approximate as constant 16 (mid-regime)
-        vix = pd.Series([16.0] * len(bars), index=bars.index)
-        return bars, vix
+        today_iso = date.today().isoformat()
+        cache_path = cache_dir / f'{ticker}_5m_{days}d_{today_iso}.parquet'
+        if cache_path.exists():
+            bars = pd.read_parquet(cache_path)
+        else:
+            bars = fetch_intraday_history_5m_with_fallback(schwab, ticker, days=days)
+            if not bars.empty:
+                bars.to_parquet(cache_path)
+        # Align VIX daily to bar-level via forward fill
+        if vix_daily is not None and not bars.empty:
+            vix_at_bars = vix_daily.reindex(
+                bars.index.tz_convert('UTC') if bars.index.tz else bars.index,
+                method='ffill',
+            )
+            if vix_at_bars.isna().all():
+                vix_at_bars = pd.Series([16.0] * len(bars), index=bars.index)
+        else:
+            vix_at_bars = pd.Series([16.0] * len(bars), index=bars.index)
+        return bars, vix_at_bars
 
     return loader
 
@@ -84,7 +105,8 @@ def run_backtest(tickers: list, loader, output_path: str) -> int:
 
     print()
     print('=== MR BACKTEST SUMMARY ===')
-    for bucket, m in metrics.items():
+    for bucket in ('high_mr', 'medium_mr'):
+        m = metrics[bucket]
         print(f"  {bucket}: n={m['n']}  wins={m['wins']}  win_rate={m['win_rate']*100:.1f}%")
     print(f"  Report saved to {output_path}")
     return 0
