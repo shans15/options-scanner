@@ -32,15 +32,21 @@ def _pick_target_and_stop(
     spot: float,
     direction: str,
 ):
-    """Target = VWAP for the day. Stop = 1.5% past current spot in same direction.
+    """Target = 50% partial mean reversion (halfway between spot and VWAP).
+    Stop = 1.5% past current spot in same direction.
 
+    Full-VWAP targeting misses too many setups where price reverts partially
+    then drifts sideways — validated in the 60d backtest.
     Returns (target, stop) — either may be None if unresolvable.
     """
     vwap = compute_vwap(bars) if bars is not None else None
+    if vwap is None:
+        return None, None
+    target = (spot + vwap) / 2.0
     if direction == 'FADE_UP':
-        return vwap, spot * 1.015
+        return target, spot * 1.015
     if direction == 'FADE_DOWN':
-        return vwap, spot * 0.985
+        return target, spot * 0.985
     return None, None
 
 

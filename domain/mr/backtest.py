@@ -162,11 +162,13 @@ def walk_forward(
             vwap = compute_vwap(past)
             if vwap is None:
                 continue
+            # 50% partial mean-reversion target (halfway between spot and VWAP).
+            # Full-VWAP targeting misses too many setups where price reverts
+            # partially then drifts sideways to EOD.
+            target = (spot + vwap) / 2.0
             if direction == 'FADE_UP':
-                target = vwap
                 stop = spot * 1.015
             else:
-                target = vwap
                 stop = spot * 0.985
 
             forward_bars = day_bars.iloc[i + 1 :]
