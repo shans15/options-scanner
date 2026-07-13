@@ -57,6 +57,51 @@ def test_classify_outcome_timeout_when_neither_hit():
     assert result == 'timeout'
 
 
+def test_classify_outcome_win_intra_bar_when_low_tags_target():
+    """FADE_UP: spot $105, target $100. Forward bar closes $102 but its low
+    tagged $99.5 intra-bar → should be a win using forward_bars path."""
+    idx = pd.date_range('2026-07-01 14:00', periods=1, freq='5min', tz='US/Eastern')
+    bar = pd.DataFrame({
+        'open': [104.0], 'high': [104.2], 'low': [99.5], 'close': [102.0],
+        'volume': [10_000],
+    }, index=idx)
+    result = classify_outcome(
+        entry_price=105.0, target_price=100.0, stop_price=106.6,
+        forward_bars=bar,
+    )
+    assert result == 'win'
+
+
+def test_classify_outcome_loss_intra_bar_when_high_tags_stop():
+    """FADE_UP: spot $105, stop $106.6. Forward bar closes $104 but its high
+    tagged $107 intra-bar → loss."""
+    idx = pd.date_range('2026-07-01 14:00', periods=1, freq='5min', tz='US/Eastern')
+    bar = pd.DataFrame({
+        'open': [105.5], 'high': [107.0], 'low': [104.0], 'close': [104.5],
+        'volume': [10_000],
+    }, index=idx)
+    result = classify_outcome(
+        entry_price=105.0, target_price=100.0, stop_price=106.6,
+        forward_bars=bar,
+    )
+    assert result == 'loss'
+
+
+def test_classify_outcome_both_tagged_same_bar_is_loss():
+    """Conservative convention: if a bar's range spans both target and stop,
+    resolve as loss (assume stop hit first)."""
+    idx = pd.date_range('2026-07-01 14:00', periods=1, freq='5min', tz='US/Eastern')
+    bar = pd.DataFrame({
+        'open': [105.0], 'high': [107.0], 'low': [99.5], 'close': [105.0],
+        'volume': [10_000],
+    }, index=idx)
+    result = classify_outcome(
+        entry_price=105.0, target_price=100.0, stop_price=106.6,
+        forward_bars=bar,
+    )
+    assert result == 'loss'
+
+
 def test_approximate_gex_regime_positive_when_low_vix():
     """Low VIX + range-bound day → POSITIVE regime approximation."""
     closes = pd.Series([100.0 + (i % 3 - 1) * 0.2 for i in range(78)])   # range-bound

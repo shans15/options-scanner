@@ -71,11 +71,49 @@ def classify_outcome(
     entry_price: float,
     target_price: float,
     stop_price: float,
-    forward_closes,
+    forward_closes=None,
+    forward_bars=None,
 ) -> Outcome:
-    """Walk forward bar-by-bar. First price to touch target or stop wins.
-    If neither is touched, return 'timeout'."""
+    """Walk forward bar-by-bar. First level tagged wins.
+
+    Preferred call shape: pass `forward_bars` (DataFrame with high/low columns)
+    so intra-bar tags are detected. Falls back to `forward_closes` (list of
+    close prices) for legacy callers — but this misses intra-bar hits and
+    inflates the timeout rate.
+
+    When both target and stop are tagged in the same bar, conservatively
+    resolve as 'loss' (assume stop hit first — standard backtest convention
+    for path-uncertain intra-bar sequencing).
+    """
     is_fade_up = entry_price > target_price
+
+    if forward_bars is not None:
+        for _, bar in forward_bars.iterrows():
+            hi = float(bar['high'])
+            lo = float(bar['low'])
+            if is_fade_up:
+                stop_hit = hi >= stop_price
+                target_hit = lo <= target_price
+                if stop_hit and target_hit:
+                    return 'loss'
+                if target_hit:
+                    return 'win'
+                if stop_hit:
+                    return 'loss'
+            else:
+                stop_hit = lo <= stop_price
+                target_hit = hi >= target_price
+                if stop_hit and target_hit:
+                    return 'loss'
+                if target_hit:
+                    return 'win'
+                if stop_hit:
+                    return 'loss'
+        return 'timeout'
+
+    # Legacy close-only path
+    if forward_closes is None:
+        return 'timeout'
     for price in forward_closes:
         if is_fade_up:
             if price <= target_price:
@@ -131,10 +169,10 @@ def walk_forward(
                 target = vwap
                 stop = spot * 0.985
 
-            forward_closes = list(day_bars.iloc[i + 1 :]['close'])
+            forward_bars = day_bars.iloc[i + 1 :]
             outcome = classify_outcome(
                 entry_price=spot, target_price=target, stop_price=stop,
-                forward_closes=forward_closes,
+                forward_bars=forward_bars,
             )
             # Forward return: to target if win, to stop if loss, to last close if timeout
             if outcome == 'win':
@@ -142,7 +180,7 @@ def walk_forward(
             elif outcome == 'loss':
                 final = stop
             else:
-                final = forward_closes[-1] if forward_closes else spot
+                final = float(forward_bars['close'].iloc[-1]) if len(forward_bars) else spot
             forward_return_pct = (final - spot) / spot * 100.0
 
             try:
