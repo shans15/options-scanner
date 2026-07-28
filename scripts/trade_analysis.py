@@ -29,6 +29,13 @@ from domain.trades.roundtrip import match, realize_expired
 from domain.trades.attribution import summarize, slice_by
 from domain.trades.discipline import evaluate
 from domain.trades.counterfactual import analyze
+from domain.trades.edge_map import (
+    alignment as _edge_alignment,
+    build_edge_map,
+    rsi_bucket as _rsi_bucket,
+    time_bucket as _time_bucket,
+    trend_at as _trend_at,
+)
 
 
 # Index option roots aren't valid price-history symbols; map them to the index level.
@@ -152,6 +159,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--json", type=str, default=None)
+    ap.add_argument("--edge-map", action="store_true", default=False,
+                    help="Show edge-map: win/loss rate by entry context (trend/time/RSI)")
     args = ap.parse_args()
 
     acc = SchwabAccounts()
@@ -255,6 +264,50 @@ def main() -> int:
                                "underlying_move_pct": cf.underlying_move_pct,
                                "mfe_pct": cf.mfe_pct, "mae_pct": cf.mae_pct})
 
+    # ── EDGE MAP ─────────────────────────────────────────────────────────────
+    edge_map_out: dict = {}
+    if args.edge_map:
+        print("\nEDGE MAP — entry context vs outcome")
+        annotated_trades = []
+        for rt in window:
+            price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
+            series = _session_close(schwab, price_ticker, rt.exit_date, intraday_cache)
+            if series is not None:
+                trend = _trend_at(rt.entry_time, series)
+                rsib = _rsi_bucket(rt.entry_time, series)
+            else:
+                trend = "UNKNOWN"
+                rsib = "UNKNOWN"
+            ann = {
+                "pnl": rt.realized_pnl,
+                "structure": rt.structure,
+                "alignment": _edge_alignment(rt.structure, trend),
+                "time_bucket": _time_bucket(rt.entry_time),
+                "rsi_bucket": rsib,
+            }
+            annotated_trades.append(ann)
+
+        for dim_key, dim_label in [
+            ("alignment",           "BY TREND ALIGNMENT"),
+            ("structure_alignment", "BY STRUCTURE x ALIGNMENT"),
+            ("time_bucket",         "BY TIME OF DAY"),
+            ("rsi_bucket",          "BY RSI BUCKET"),
+        ]:
+            em = build_edge_map(annotated_trades, dim_key)
+            edge_map_out[dim_key] = em
+            print(f"\n  {dim_label}")
+            unknown_count = em.get("UNKNOWN", {}).get("n", 0)
+            for bucket, stats in sorted(em.items()):
+                wr_pct = stats["win_rate"] * 100
+                print(f"    {bucket:<20} n={stats['n']:<4} "
+                      f"W/L={stats['wins']}/{stats['losses']}  "
+                      f"win%={wr_pct:5.1f}  "
+                      f"net=${stats['net_pnl']:>9.2f}  "
+                      f"avg=${stats['avg_pnl']:>8.2f}")
+            if unknown_count:
+                print(f"    ({unknown_count} trade(s) fell in UNKNOWN — "
+                      f"date-rounded timestamps or multiday holds)")
+
     if args.json:
         outp = Path(args.json)
         outp.parent.mkdir(parents=True, exist_ok=True)
@@ -265,6 +318,7 @@ def main() -> int:
             "counterfactuals": cf_out,
             "per_trade": per_trade_out,
             "open_positions": [asdict(o) for o in opens],
+            "edge_map": edge_map_out,
         }, indent=2, default=str))
         print(f"\nsaved -> {outp}")
     return 0
