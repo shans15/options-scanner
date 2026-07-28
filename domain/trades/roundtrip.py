@@ -40,8 +40,8 @@ def match(fills: List[Fill]) -> Tuple[List[RoundTrip], List[OpenLot]]:
     for _, f in ordered:
         if f.side == "OPEN":
             q = lots[f.symbol]
-            # scale-in at a strictly worse price than an existing open lot = added to loser
-            if q and f.price > max(l["price"] for l in q):
+            # averaging DOWN: new open >10% cheaper than the cheapest existing lot = added to loser
+            if q and f.price < min(l["price"] for l in q) * 0.9:
                 added_flag[f.symbol] = True
             q.append({"qty": abs(f.signed_qty), "price": f.price,
                       "date": f.trade_date, "cash_per": f.cash / abs(f.signed_qty),

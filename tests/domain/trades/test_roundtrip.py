@@ -29,11 +29,22 @@ def test_partial_fifo_leaves_open_lot():
     assert rts[0].realized_pnl == 50.0            # 1 lot: -100 + 150
     assert opens[0].qty == 1
 
-def test_added_to_loser_flagged_on_higher_priced_scale_in():
+def test_added_to_loser_flagged_on_cheaper_scale_in():
+    # averaging DOWN: 0.90 is <90% of 3.50 -> flagged
     fills = [
-        _fill("X", "OPEN", 1, 0.90, -90.0, date(2026,7,27)),
-        _fill("X", "OPEN", 2, 3.50, -700.0, date(2026,7,27)),   # added at worse price
+        _fill("X", "OPEN", 1, 3.50, -350.0, date(2026,7,27)),
+        _fill("X", "OPEN", 2, 0.90, -180.0, date(2026,7,27)),   # added at much cheaper price
         _fill("X", "CLOSE", -3, 0.30, 90.0, date(2026,7,27)),
     ]
     rts, opens = match(fills)
     assert any(rt.added_to_loser for rt in rts)
+
+def test_added_to_loser_not_flagged_on_higher_priced_scale_in():
+    # buying MORE expensive (adding to a winner) is not the anti-pattern
+    fills = [
+        _fill("X", "OPEN", 1, 0.90, -90.0, date(2026,7,27)),
+        _fill("X", "OPEN", 2, 3.50, -700.0, date(2026,7,27)),   # added at higher price
+        _fill("X", "CLOSE", -3, 0.30, 90.0, date(2026,7,27)),
+    ]
+    rts, opens = match(fills)
+    assert not any(rt.added_to_loser for rt in rts)
