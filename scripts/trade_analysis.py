@@ -21,6 +21,8 @@ except ImportError:
 from dataclasses import asdict
 from data.sources.schwab_accounts import SchwabAccounts
 from data.sources.factory import default_sources
+from data.sources.schwab_source import SchwabSource
+from data.sources.intraday_bars import fetch_intraday_history_5m_with_fallback
 from data.fallback import fetch_with_fallback
 from domain.trades.fills import normalize
 from domain.trades.roundtrip import match, realize_expired
@@ -74,6 +76,44 @@ def _slice_life(closes: pd.Series, entry_date, exit_date, hold_days: int) -> pd.
     return closes.tail(n)
 
 
+def _session_close(schwab, ticker: str, session_date, cache: dict):
+    """Return the 5-minute intraday close Series for *ticker* on *session_date*, or None.
+
+    Results are cached by (ticker, session_date) so a symbol that appears as
+    both WORST and BEST (or repeatedly in the per-trade loop) only triggers one
+    network fetch per CLI run.
+    """
+    key = (ticker, session_date)
+    if key not in cache:
+        df = fetch_intraday_history_5m_with_fallback(schwab, ticker, days=35)
+        if df is None or len(df) == 0:
+            cache[key] = None
+        else:
+            idx = df.index
+            # tz-aware UTC -> compare calendar date (RTH sessions fall on one UTC date)
+            dates = idx.tz_convert(None).normalize() if idx.tz is not None else idx.normalize()
+            col = "close" if "close" in df.columns else df.columns[-1]
+            sub = df[dates == pd.Timestamp(session_date)][col]
+            cache[key] = sub if len(sub) >= 2 else None
+    return cache[key]
+
+
+def _resolve_path(rt, sources, schwab, intraday_cache: dict):
+    """Return the underlying close Series for *rt*, or None if unavailable.
+
+    0DTE trades get the session's 5-minute intraday bars; multiday trades get
+    the daily OHLCV slice covering entry..exit.
+    """
+    price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
+    if rt.hold_days == 0:
+        return _session_close(schwab, price_ticker, rt.exit_date, intraday_cache)
+    closes = _underlying_close(sources, price_ticker)
+    if closes is None:
+        return None
+    life = _slice_life(closes, rt.entry_date, rt.exit_date, rt.hold_days)
+    return life if len(life) >= 2 else None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=7)
@@ -112,37 +152,53 @@ def main() -> int:
         print(f"  {f.day} ${f.day_pnl:>9.2f} {f.n_trades} trades  {' '.join(tags) or 'clean'}")
 
     sources = default_sources()
+    schwab = SchwabSource()
+    intraday_cache: dict = {}
+
+    # ── WORST / BEST detail blocks ──────────────────────────────────────────
     cf_out = []
     for tag, rt in [("WORST", window[0] if window else None),
                     ("BEST", window[-1] if window else None)]:
         if rt is None:
             continue
-        # 0DTE: only daily OHLCV is available, so there is no honest intraday path.
-        # Do NOT fabricate excursions from an unrelated tail window; skip and say so.
-        if rt.hold_days == 0:
-            note = ("0DTE — intraday path unavailable from daily bars; "
-                    "excursion counterfactual skipped (follow-up: fetch minute bars)")
-            print(f"\n{tag}: {rt.symbol}  realized ${rt.realized_pnl:.0f}")
-            print(f"  {note}")
+        path = _resolve_path(rt, sources, schwab, intraday_cache)
+        if path is None:
+            print(f"\n{tag}: {rt.symbol} — path unavailable for counterfactual")
             cf_out.append({"tag": tag, "symbol": rt.symbol,
                            "realized_pnl": rt.realized_pnl, "available": False,
-                           "note": note})
+                           "note": "path unavailable"})
             continue
-        price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
-        closes = _underlying_close(sources, price_ticker)
-        if closes is None:
-            print(f"\n{tag}: {rt.symbol} — no price history for counterfactual")
-            continue
-        life = _slice_life(closes, rt.entry_date, rt.exit_date, rt.hold_days)
-        if len(life) < 2:
-            life = closes.tail(5)
-        cf = analyze(rt, is_long_call=rt.structure.endswith("CALL"), underlying_path=life)
-        print(f"\n{tag}: {rt.symbol}  realized ${rt.realized_pnl:.0f}")
+        cf = analyze(rt, is_long_call=rt.structure.endswith("CALL"), underlying_path=path)
+        bar_res = "5m intraday" if rt.hold_days == 0 else "daily"
+        print(f"\n{tag}: {rt.symbol}  realized ${rt.realized_pnl:.0f}  [{bar_res}]")
         print(f"  direction {'RIGHT' if cf.direction_correct else 'WRONG'} "
               f"| underlying moved {cf.underlying_move_pct}% (MFE {cf.mfe_pct}% / MAE {cf.mae_pct}%)")
         print(f"  {cf.better_exit_note}")
         print(f"  {cf.structure_note}")
         cf_out.append({"tag": tag, "available": True, **asdict(cf)})
+
+    # ── PER-TRADE COUNTERFACTUAL ─────────────────────────────────────────────
+    print("\nPER-TRADE COUNTERFACTUAL (0DTE = intraday 5m session; multiday = daily)")
+    print("(direction/excursion measured over the full session, not from your entry timestamp)")
+    per_trade_out = []
+    for rt in window:
+        sym = rt.symbol
+        pnl = rt.realized_pnl
+        path = _resolve_path(rt, sources, schwab, intraday_cache)
+        if path is None:
+            print(f"  {sym:<28}  pnl=${pnl:>7.0f}  path unavailable")
+            per_trade_out.append({"symbol": sym, "pnl": pnl, "available": False})
+            continue
+        cf = analyze(rt, is_long_call=rt.structure.endswith("CALL"), underlying_path=path)
+        dir_label = "RIGHT" if cf.direction_correct else "WRONG"
+        structure_short = rt.structure[-1] if rt.structure else "?"  # C or P
+        print(f"  {sym:<28}  {structure_short}  pnl=${pnl:>7.0f}"
+              f"  dir={dir_label}  session {cf.underlying_move_pct:+.2f}%"
+              f"  (MFE {cf.mfe_pct:+.2f}% / MAE {cf.mae_pct:+.2f}%)")
+        per_trade_out.append({"symbol": sym, "pnl": pnl, "available": True,
+                               "direction_correct": cf.direction_correct,
+                               "underlying_move_pct": cf.underlying_move_pct,
+                               "mfe_pct": cf.mfe_pct, "mae_pct": cf.mae_pct})
 
     if args.json:
         outp = Path(args.json)
@@ -152,6 +208,7 @@ def main() -> int:
             "by_ticker": {k: asdict(v) for k, v in slice_by(window, "underlying").items()},
             "discipline": [asdict(f) for f in evaluate(window)],
             "counterfactuals": cf_out,
+            "per_trade": per_trade_out,
             "open_positions": [asdict(o) for o in opens],
         }, indent=2, default=str))
         print(f"\nsaved -> {outp}")
