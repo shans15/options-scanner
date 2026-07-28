@@ -29,6 +29,11 @@ from domain.trades.discipline import evaluate
 from domain.trades.counterfactual import analyze
 
 
+# Index option roots aren't valid price-history symbols; map them to the index level.
+_PRICE_TICKER = {"SPX": "$SPX", "SPXW": "$SPX", "NDX": "$NDX", "NDXP": "$NDX",
+                 "RUT": "$RUT", "VIX": "$VIX"}
+
+
 def _underlying_close(sources, underlying: str):
     """Return a close Series with a tz-naive DatetimeIndex, or None on failure."""
     try:
@@ -109,7 +114,8 @@ def main() -> int:
                     ("BEST", window[-1] if window else None)]:
         if rt is None:
             continue
-        closes = _underlying_close(sources, rt.underlying)
+        price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
+        closes = _underlying_close(sources, price_ticker)
         if closes is None:
             print(f"\n{tag}: {rt.symbol} — no price history for counterfactual")
             continue
