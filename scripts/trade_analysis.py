@@ -114,6 +114,17 @@ def main() -> int:
                     ("BEST", window[-1] if window else None)]:
         if rt is None:
             continue
+        # 0DTE: only daily OHLCV is available, so there is no honest intraday path.
+        # Do NOT fabricate excursions from an unrelated tail window; skip and say so.
+        if rt.hold_days == 0:
+            note = ("0DTE — intraday path unavailable from daily bars; "
+                    "excursion counterfactual skipped (follow-up: fetch minute bars)")
+            print(f"\n{tag}: {rt.symbol}  realized ${rt.realized_pnl:.0f}")
+            print(f"  {note}")
+            cf_out.append({"tag": tag, "symbol": rt.symbol,
+                           "realized_pnl": rt.realized_pnl, "available": False,
+                           "note": note})
+            continue
         price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
         closes = _underlying_close(sources, price_ticker)
         if closes is None:
@@ -128,7 +139,7 @@ def main() -> int:
               f"| underlying moved {cf.underlying_move_pct}% (MFE {cf.mfe_pct}% / MAE {cf.mae_pct}%)")
         print(f"  {cf.better_exit_note}")
         print(f"  {cf.structure_note}")
-        cf_out.append({"tag": tag, **asdict(cf)})
+        cf_out.append({"tag": tag, "available": True, **asdict(cf)})
 
     if args.json:
         outp = Path(args.json)
