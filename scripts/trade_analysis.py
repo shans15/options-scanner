@@ -23,7 +23,7 @@ from data.sources.schwab_accounts import SchwabAccounts
 from data.sources.factory import default_sources
 from data.fallback import fetch_with_fallback
 from domain.trades.fills import normalize
-from domain.trades.roundtrip import match
+from domain.trades.roundtrip import match, realize_expired
 from domain.trades.attribution import summarize, slice_by
 from domain.trades.discipline import evaluate
 from domain.trades.counterfactual import analyze
@@ -85,6 +85,8 @@ def main() -> int:
     txns = acc.transactions(end - timedelta(days=30), end)
     fills = normalize(txns)
     rts, opens = match(fills)
+    expired, opens = realize_expired(opens, end.date())
+    rts = rts + expired
 
     cutoff = (end - timedelta(days=args.days)).date()
     window = [r for r in rts if r.exit_date >= cutoff]
@@ -92,6 +94,7 @@ def main() -> int:
 
     s = summarize(window)
     print(f"\n=== TRADE ANALYSIS — last {args.days}d — {len(window)} closed round-trips ===")
+    print(f"  ({len(expired)} expired-worthless option lots realized as losses)")
     print(f"net P&L ${s.gross_pnl:,.2f} | win rate {s.win_rate:.0%} "
           f"({s.wins}W/{s.losses}L) | expectancy ${s.expectancy}/trade | PF {s.profit_factor}")
 

@@ -52,3 +52,31 @@ def test_added_to_loser_not_flagged_on_higher_priced_scale_in():
     ]
     rts, opens = match(fills)
     assert not any(rt.added_to_loser for rt in rts)
+
+def test_realize_expired_worthless_option():
+    from datetime import date
+    from domain.trades.roundtrip import realize_expired, OpenLot
+    lot = OpenLot(symbol="X", underlying="SPXW", qty=2, entry_price=0.90,
+                  entry_date=date(2026,7,27), expiry=date(2026,7,27),
+                  structure="OPTION PUT", entry_time="2026-07-27T14:00:00+0000",
+                  cash_per=-90.0)
+    rts, still_open = realize_expired([lot], as_of=date(2026,7,28))
+    assert len(rts) == 1 and still_open == []
+    rt = rts[0]
+    assert rt.exit_price == 0.0
+    assert rt.realized_pnl == -180.0          # 2 contracts * -90 premium = full loss
+    assert rt.exit_date == date(2026,7,27)
+    assert rt.structure == "OPTION PUT"
+
+def test_realize_expired_keeps_future_and_equity_open():
+    from datetime import date
+    from domain.trades.roundtrip import realize_expired, OpenLot
+    future = OpenLot(symbol="Y", underlying="AMZN", qty=1, entry_price=5.0,
+                     entry_date=date(2026,7,27), expiry=date(2026,8,21),
+                     structure="OPTION CALL", entry_time="t", cash_per=-500.0)
+    equity = OpenLot(symbol="Z", underlying="MSFT", qty=100, entry_price=400.0,
+                     entry_date=date(2026,7,27), expiry=None,
+                     structure="EQUITY", entry_time="t", cash_per=-40000.0)
+    rts, still_open = realize_expired([future, equity], as_of=date(2026,7,28))
+    assert rts == []
+    assert len(still_open) == 2
