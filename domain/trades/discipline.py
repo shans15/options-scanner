@@ -19,7 +19,7 @@ def evaluate(rts: List[RoundTrip]) -> List[DayFlags]:
         by_day[r.exit_date].append(r)
     out: List[DayFlags] = []
     for day, trades in sorted(by_day.items()):
-        ordered = sorted(trades, key=lambda r: r.exit_price)  # proxy for intra-day order
+        ordered = sorted(trades, key=lambda r: r.exit_time)  # real intra-day chronology
         seen_loss = False
         traded_after_loss = False
         for r in ordered:

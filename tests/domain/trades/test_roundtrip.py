@@ -2,15 +2,16 @@ from datetime import date
 from domain.trades.fills import Fill
 from domain.trades.roundtrip import match, RoundTrip, OpenLot
 
-def _fill(sym, side, qty, price, cash, d, strike=7375.0, pc="PUT"):
+def _fill(sym, side, qty, price, cash, d, strike=7375.0, pc="PUT", t=None):
     return Fill(symbol=sym, underlying="SPXW", asset_type="OPTION", put_call=pc,
                 strike=strike, expiry=date(2026,7,27), side=side, signed_qty=qty,
-                price=price, cash=cash, trade_date=d, trade_time=str(d))
+                price=price, cash=cash, trade_date=d,
+                trade_time=t if t is not None else f"{d}T00:00:00+0000")
 
 def test_simple_round_trip_realized_pnl():
     fills = [
-        _fill("X", "OPEN", 1, 0.90, -90.0, date(2026,7,27)),
-        _fill("X", "CLOSE", -1, 0.30, 30.0, date(2026,7,27)),
+        _fill("X", "OPEN", 1, 0.90, -90.0, date(2026,7,27), t="2026-07-27T14:00:00+0000"),
+        _fill("X", "CLOSE", -1, 0.30, 30.0, date(2026,7,27), t="2026-07-27T15:30:00+0000"),
     ]
     rts, opens = match(fills)
     assert len(rts) == 1 and not opens
@@ -18,6 +19,9 @@ def test_simple_round_trip_realized_pnl():
     assert rt.realized_pnl == -60.0
     assert rt.entry_price == 0.90 and rt.exit_price == 0.30
     assert rt.structure == "OPTION PUT"
+    # trade timestamps flow through from the matched fills
+    assert rt.entry_time == "2026-07-27T14:00:00+0000"
+    assert rt.exit_time == "2026-07-27T15:30:00+0000"
 
 def test_partial_fifo_leaves_open_lot():
     fills = [

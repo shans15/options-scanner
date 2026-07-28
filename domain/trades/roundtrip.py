@@ -15,6 +15,8 @@ class RoundTrip:
     exit_price: float
     entry_date: date
     exit_date: date
+    entry_time: str
+    exit_time: str
     hold_days: int
     realized_pnl: float
     added_to_loser: bool
@@ -58,6 +60,7 @@ def match(fills: List[Fill]) -> Tuple[List[RoundTrip], List[OpenLot]]:
                     symbol=f.symbol, underlying=f.underlying, structure=_structure(f),
                     qty=take, entry_price=lot["price"], exit_price=f.price,
                     entry_date=lot["date"], exit_date=f.trade_date,
+                    entry_time=lot["f"].trade_time, exit_time=f.trade_time,
                     hold_days=(f.trade_date - lot["date"]).days,
                     realized_pnl=round(pnl, 2),
                     added_to_loser=added_flag[f.symbol],

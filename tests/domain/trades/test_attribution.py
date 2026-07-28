@@ -5,7 +5,10 @@ from domain.trades.attribution import summarize, slice_by
 def _rt(pnl, hold=0, sym="SPXW", struct="OPTION PUT"):
     return RoundTrip(symbol=sym, underlying=sym, structure=struct, qty=1,
                      entry_price=1.0, exit_price=1.0, entry_date=date(2026,7,27),
-                     exit_date=date(2026,7,27), hold_days=hold, realized_pnl=pnl,
+                     exit_date=date(2026,7,27),
+                     entry_time="2026-07-27T14:00:00+0000",
+                     exit_time="2026-07-27T15:00:00+0000",
+                     hold_days=hold, realized_pnl=pnl,
                      added_to_loser=False)
 
 def test_summary_win_rate_and_expectancy():

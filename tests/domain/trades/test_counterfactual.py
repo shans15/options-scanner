@@ -6,7 +6,10 @@ from domain.trades.counterfactual import analyze
 def _rt(struct="OPTION PUT"):
     return RoundTrip(symbol="SPXW", underlying="SPXW", structure=struct, qty=1,
                      entry_price=1.0, exit_price=0.3, entry_date=date(2026,7,25),
-                     exit_date=date(2026,7,27), hold_days=2, realized_pnl=-70.0,
+                     exit_date=date(2026,7,27),
+                     entry_time="2026-07-25T14:00:00+0000",
+                     exit_time="2026-07-27T15:00:00+0000",
+                     hold_days=2, realized_pnl=-70.0,
                      added_to_loser=False)
 
 def test_long_put_direction_wrong_when_underlying_rallies():
