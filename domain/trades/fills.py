@@ -36,14 +36,23 @@ def parse_occ(symbol: str) -> Optional[OccOption]:
     strike = int(symbol[13:21]) / 1000.0
     return OccOption(root, expiry, put_call, strike)
 
-def _parse_date(raw: str) -> date:
+def _parse_date(raw: str) -> Optional[date]:
     # Schwab dates look like "2026-07-27T14:00:00+0000"; take the date part.
-    return datetime.strptime(raw[:10], "%Y-%m-%d").date()
+    # Guard against transactions with no usable date (empty/too short) — skip them.
+    if not raw or len(raw) < 10:
+        return None
+    try:
+        return datetime.strptime(raw[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
 
 def normalize(transactions: List[dict]) -> List[Fill]:
     fills: List[Fill] = []
     for t in transactions:
         raw_time = t.get("tradeDate") or t.get("time", "")
+        trade_date = _parse_date(raw_time)
+        if trade_date is None:
+            continue  # no usable date — skip this transaction rather than abort the run
         for leg in t.get("transferItems", []):
             instr = leg.get("instrument", {})
             asset = instr.get("assetType", "?")
@@ -64,7 +73,7 @@ def normalize(transactions: List[dict]) -> List[Fill]:
                 signed_qty=float(leg.get("amount", 0.0)),
                 price=float(leg.get("price", 0.0)),
                 cash=float(leg.get("cost", 0.0)),
-                trade_date=_parse_date(raw_time),
+                trade_date=trade_date,
                 trade_time=raw_time,
             ))
     return fills

@@ -34,3 +34,14 @@ def test_normalize_drops_currency_and_maps_side():
     assert f.underlying == "SPXW" and f.put_call == "PUT" and f.strike == 7375.0
     assert f.side == "CLOSE" and f.signed_qty == -3.0 and f.cash == 225.0
     assert f.trade_date == date(2026, 7, 27)
+
+def test_normalize_skips_transaction_with_no_date():
+    # a TRADE txn with neither tradeDate nor time must not crash normalize
+    txns = [{
+        "transferItems": [
+            {"instrument": {"assetType": "OPTION", "symbol": "SPXW  260727P07375000"},
+             "amount": -1.0, "price": 0.75, "positionEffect": "CLOSING", "cost": 75.0},
+        ],
+    }]
+    fills = normalize(txns)
+    assert fills == []
