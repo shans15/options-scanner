@@ -10,6 +10,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pandas as pd
+
 try:
     from dotenv import load_dotenv
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -28,12 +30,43 @@ from domain.trades.counterfactual import analyze
 
 
 def _underlying_close(sources, underlying: str):
+    """Return a close Series with a tz-naive DatetimeIndex, or None on failure."""
     try:
         df = fetch_with_fallback(sources, "fetch_price_history_ohlcv", underlying, 40)
         col = "close" if "close" in df.columns else df.columns[-1]
-        return df[col]
+        s = df[col]
+        # Normalise index to tz-naive DatetimeIndex so date-string slicing works.
+        if not isinstance(s.index, pd.DatetimeIndex):
+            # Try promoting a date/datetime column named 'date' or 'datetime'.
+            date_col = next((c for c in df.columns if c in ("date", "datetime")), None)
+            if date_col is not None:
+                s = s.copy()
+                s.index = pd.to_datetime(df[date_col])
+        if isinstance(s.index, pd.DatetimeIndex) and s.index.tz is not None:
+            s = s.copy()
+            s.index = s.index.tz_localize(None)
+        return s
     except Exception:
         return None
+
+
+def _slice_life(closes: pd.Series, entry_date, exit_date, hold_days: int) -> pd.Series:
+    """Return the closes covering entry_date..exit_date (inclusive).
+
+    Strategy:
+    1. If the series has a DatetimeIndex, filter rows by date.
+    2. Otherwise (RangeIndex or other), fall back to the last (hold_days + 2) bars.
+    """
+    if isinstance(closes.index, pd.DatetimeIndex):
+        start = pd.Timestamp(str(entry_date))
+        end = pd.Timestamp(str(exit_date)) + pd.Timedelta(days=1)
+        mask = (closes.index >= start) & (closes.index < end)
+        life = closes.loc[mask]
+        if len(life) >= 2:
+            return life
+    # Positional fallback: last max(hold_days + 2, 2) bars.
+    n = max((hold_days if hold_days is not None else 0) + 2, 2)
+    return closes.tail(n)
 
 
 def main() -> int:
@@ -80,7 +113,7 @@ def main() -> int:
         if closes is None:
             print(f"\n{tag}: {rt.symbol} — no price history for counterfactual")
             continue
-        life = closes[str(rt.entry_date):str(rt.exit_date)]
+        life = _slice_life(closes, rt.entry_date, rt.exit_date, rt.hold_days)
         if len(life) < 2:
             life = closes.tail(5)
         cf = analyze(rt, is_long_call=rt.structure.endswith("CALL"), underlying_path=life)
