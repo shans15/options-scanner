@@ -40,8 +40,14 @@ def match(fills: List[Fill]) -> Tuple[List[RoundTrip], List[OpenLot]]:
     # Per-symbol FIFO queues of open lots: each entry is a dict with remaining qty.
     lots: Dict[str, Deque[dict]] = defaultdict(deque)
     round_trips: List[RoundTrip] = []
-    # Sort by date then original order for deterministic FIFO.
-    ordered = sorted(enumerate(fills), key=lambda iv: (iv[1].trade_date, iv[0]))
+    # Sort: date first, then OPEN before CLOSE within the same day so every open lot
+    # exists before any same-day close tries to consume it (Schwab returns newest-first,
+    # so a close can appear before its open in the raw list), then by trade_time, then
+    # original index for deterministic FIFO stability.
+    ordered = sorted(
+        enumerate(fills),
+        key=lambda iv: (iv[1].trade_date, 0 if iv[1].side == "OPEN" else 1, iv[1].trade_time, iv[0]),
+    )
     added_flag: Dict[str, bool] = defaultdict(bool)
     for _, f in ordered:
         if f.side == "OPEN":

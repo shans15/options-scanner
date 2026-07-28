@@ -68,6 +68,23 @@ def test_realize_expired_worthless_option():
     assert rt.exit_date == date(2026,7,27)
     assert rt.structure == "OPTION PUT"
 
+def test_same_day_close_listed_before_open_still_matches():
+    """Regression: Schwab returns fills newest-first, so a CLOSE can appear before its
+    OPEN in the list even though both happened on the same calendar day.  The matcher
+    must produce exactly one round-trip and ZERO dangling open lots."""
+    d = date(2026, 7, 27)
+    fills = [
+        # CLOSE is first in the list (as Schwab delivers newest-first)
+        _fill("X", "CLOSE", -1, 0.30,  30.0, d, t="2026-07-27T15:00:00+0000"),
+        # OPEN is second in the list
+        _fill("X", "OPEN",   1, 0.90, -90.0, d, t="2026-07-27T14:00:00+0000"),
+    ]
+    rts, opens = match(fills)
+    assert len(rts) == 1, f"expected 1 round-trip, got {len(rts)}"
+    assert opens == [], f"expected 0 open lots, got {opens}"
+    assert rts[0].realized_pnl == -60.0
+
+
 def test_realize_expired_keeps_future_and_equity_open():
     from datetime import date
     from domain.trades.roundtrip import realize_expired, OpenLot
