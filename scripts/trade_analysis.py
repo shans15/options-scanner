@@ -98,20 +98,54 @@ def _session_close(schwab, ticker: str, session_date, cache: dict):
     return cache[key]
 
 
-def _resolve_path(rt, sources, schwab, intraday_cache: dict):
-    """Return the underlying close Series for *rt*, or None if unavailable.
+def _is_real_time(ts: str) -> bool:
+    """Return True if *ts* is a real intraday execution time (not a date-rounded stub).
 
-    0DTE trades get the session's 5-minute intraday bars; multiday trades get
-    the daily OHLCV slice covering entry..exit.
+    Schwab date-rounded stubs look like "2026-07-27T04:00:00+0000" (04:00 UTC =
+    midnight ET).  Real US regular-session fills are ~13:30–20:00 UTC.  We accept
+    any UTC hour in [13, 20] as a real execution time.
+    """
+    try:
+        hh = int(ts[11:13])
+        return 13 <= hh <= 20
+    except (ValueError, IndexError):
+        return False
+
+
+def _resolve_path(rt, sources, schwab, intraday_cache: dict):
+    """Return (underlying_close_Series, entry_relative) for *rt*, or (None, False).
+
+    0DTE trades:
+      - Fetch the full-session 5m close Series.
+      - If both entry_time / exit_time look like real intraday fills, slice the
+        Series to the actual hold window (entry → exit).  If the slice has < 2
+        bars, fall back to the full session and mark entry_relative=False.
+      - When entry_time is date-rounded, return the full session with
+        entry_relative=False so callers can flag the verdict as approximate.
+    Multiday trades: daily OHLCV slice; always entry_relative=False.
     """
     price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
     if rt.hold_days == 0:
-        return _session_close(schwab, price_ticker, rt.exit_date, intraday_cache)
+        session = _session_close(schwab, price_ticker, rt.exit_date, intraday_cache)
+        if session is None:
+            return None, False
+
+        if _is_real_time(rt.entry_time):
+            entry_ts = pd.Timestamp(rt.entry_time)
+            sliced = session[session.index >= entry_ts]
+            if _is_real_time(rt.exit_time):
+                exit_ts = pd.Timestamp(rt.exit_time)
+                sliced = sliced[sliced.index <= exit_ts]
+            if len(sliced) >= 2:
+                return sliced, True
+            # Slice too short — fall back to full session
+        return session, False
+
     closes = _underlying_close(sources, price_ticker)
     if closes is None:
-        return None
+        return None, False
     life = _slice_life(closes, rt.entry_date, rt.exit_date, rt.hold_days)
-    return life if len(life) >= 2 else None
+    return (life if len(life) >= 2 else None), False
 
 
 def main() -> int:
@@ -155,47 +189,68 @@ def main() -> int:
     schwab = SchwabSource()
     intraday_cache: dict = {}
 
+    # ── helpers ─────────────────────────────────────────────────────────────
+    def _structure_short(structure: str) -> str:
+        """Return 'C', 'P', or 'EQ' from an rt.structure string."""
+        s = (structure or "").upper()
+        if "CALL" in s:
+            return "C"
+        if "PUT" in s:
+            return "P"
+        return "EQ"
+
+    def _entry_marker(entry_relative: bool, hold_days: int) -> str:
+        if hold_days != 0:
+            return " [daily]"
+        if not entry_relative:
+            return " [entry time unknown — session view]"
+        return ""
+
     # ── WORST / BEST detail blocks ──────────────────────────────────────────
     cf_out = []
     for tag, rt in [("WORST", window[0] if window else None),
                     ("BEST", window[-1] if window else None)]:
         if rt is None:
             continue
-        path = _resolve_path(rt, sources, schwab, intraday_cache)
+        path, entry_relative = _resolve_path(rt, sources, schwab, intraday_cache)
         if path is None:
             print(f"\n{tag}: {rt.symbol} — path unavailable for counterfactual")
             cf_out.append({"tag": tag, "symbol": rt.symbol,
                            "realized_pnl": rt.realized_pnl, "available": False,
-                           "note": "path unavailable"})
+                           "entry_relative": False, "note": "path unavailable"})
             continue
         cf = analyze(rt, is_long_call=rt.structure.endswith("CALL"), underlying_path=path)
         bar_res = "5m intraday" if rt.hold_days == 0 else "daily"
-        print(f"\n{tag}: {rt.symbol}  realized ${rt.realized_pnl:.0f}  [{bar_res}]")
+        marker = _entry_marker(entry_relative, rt.hold_days)
+        print(f"\n{tag}: {rt.symbol}  realized ${rt.realized_pnl:.0f}  [{bar_res}]{marker}")
         print(f"  direction {'RIGHT' if cf.direction_correct else 'WRONG'} "
               f"| underlying moved {cf.underlying_move_pct}% (MFE {cf.mfe_pct}% / MAE {cf.mae_pct}%)")
         print(f"  {cf.better_exit_note}")
         print(f"  {cf.structure_note}")
-        cf_out.append({"tag": tag, "available": True, **asdict(cf)})
+        cf_out.append({"tag": tag, "available": True, "entry_relative": entry_relative,
+                       **asdict(cf)})
 
     # ── PER-TRADE COUNTERFACTUAL ─────────────────────────────────────────────
-    print("\nPER-TRADE COUNTERFACTUAL (0DTE = intraday 5m session; multiday = daily)")
-    print("(direction/excursion measured over the full session, not from your entry timestamp)")
+    print("\nPER-TRADE COUNTERFACTUAL (0DTE = intraday 5m from entry; multiday = daily)")
     per_trade_out = []
     for rt in window:
         sym = rt.symbol
         pnl = rt.realized_pnl
-        path = _resolve_path(rt, sources, schwab, intraday_cache)
+        path, entry_relative = _resolve_path(rt, sources, schwab, intraday_cache)
         if path is None:
             print(f"  {sym:<28}  pnl=${pnl:>7.0f}  path unavailable")
-            per_trade_out.append({"symbol": sym, "pnl": pnl, "available": False})
+            per_trade_out.append({"symbol": sym, "pnl": pnl, "available": False,
+                                   "entry_relative": False})
             continue
         cf = analyze(rt, is_long_call=rt.structure.endswith("CALL"), underlying_path=path)
         dir_label = "RIGHT" if cf.direction_correct else "WRONG"
-        structure_short = rt.structure[-1] if rt.structure else "?"  # C or P
-        print(f"  {sym:<28}  {structure_short}  pnl=${pnl:>7.0f}"
-              f"  dir={dir_label}  session {cf.underlying_move_pct:+.2f}%"
-              f"  (MFE {cf.mfe_pct:+.2f}% / MAE {cf.mae_pct:+.2f}%)")
+        struct_s = _structure_short(rt.structure)
+        marker = _entry_marker(entry_relative, rt.hold_days)
+        print(f"  {sym:<28}  {struct_s}  pnl=${pnl:>7.0f}"
+              f"  dir={dir_label}  move {cf.underlying_move_pct:+.2f}%"
+              f"  (MFE {cf.mfe_pct:+.2f}% / MAE {cf.mae_pct:+.2f}%){marker}")
         per_trade_out.append({"symbol": sym, "pnl": pnl, "available": True,
+                               "entry_relative": entry_relative,
                                "direction_correct": cf.direction_correct,
                                "underlying_move_pct": cf.underlying_move_pct,
                                "mfe_pct": cf.mfe_pct, "mae_pct": cf.mae_pct})
