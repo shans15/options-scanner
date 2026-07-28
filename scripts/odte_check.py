@@ -8,9 +8,10 @@ Usage:
 from __future__ import annotations
 import argparse
 import json
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 
 try:
     from dotenv import load_dotenv
@@ -87,7 +88,10 @@ def main() -> int:
         except Exception:
             session = None
     else:
-        session = load_session()
+        try:
+            session = load_session()
+        except Exception:
+            session = None
     closed_loss = bool(session and any(
         t.pnl is not None and t.pnl < 0 for t in session.trades if t.action == "close"))
     adding = bool(session and any(
@@ -129,7 +133,7 @@ def _load_session_file(path: str):
 def _log_override(session, trade, verdict, now_et) -> None:
     rec = {"ts": now_et.isoformat(), "trade": f"{trade.right} {trade.underlying} {trade.strike:g}",
            "reasons": verdict.reasons}
-    outp = Path("output/daily_tracker/overrides.jsonl")
+    outp = _REPO_ROOT / "output/daily_tracker/overrides.jsonl"
     outp.parent.mkdir(parents=True, exist_ok=True)
     with outp.open("a") as f:
         f.write(json.dumps(rec) + "\n")
