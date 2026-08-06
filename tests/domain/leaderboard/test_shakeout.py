@@ -38,3 +38,19 @@ def test_synthesize_is_read_prefixed_and_cites_levels():
     s = synthesize(100.0, max_pain_lb=98.0, eye=(97.0, -2e10), flip=99.0, itm_rows=rows)
     assert s.startswith("READ (not a prediction):")
     assert "98" in s and "97" in s
+
+def test_synthesize_direction_crowd_consistency_down():
+    # max_pain_lb < spot → dirn "down" → shakes ITM CALLS (below spot)
+    rows = [_c(105,"put",vol=9999)]  # volume favors puts, but must be overridden by direction
+    s = synthesize(spot=100, max_pain_lb=98, eye=None, flip=None, itm_rows=rows)
+    assert "down" in s
+    assert "CALLS" in s
+    assert "PUTS" not in s
+
+def test_synthesize_direction_crowd_consistency_up():
+    # max_pain_lb > spot → dirn "up" → shakes ITM PUTS (above spot)
+    rows = [_c(95,"call",vol=9999)]  # volume favors calls, but must be overridden by direction
+    s = synthesize(spot=100, max_pain_lb=103, eye=None, flip=None, itm_rows=rows)
+    assert "up" in s
+    assert "PUTS" in s
+    assert "CALLS" not in s

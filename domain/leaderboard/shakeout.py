@@ -32,12 +32,12 @@ def eye_of_sauron(per_strike_gex: Dict[float, float]) -> Optional[Tuple[float, f
 def synthesize(spot: float, max_pain_lb: Optional[float],
                eye: Optional[Tuple[float, float]], flip: Optional[float],
                itm_rows: List[dict]) -> str:
-    call_vol = sum(int(c.get("volume", 0)) for c in itm_rows if c["option_type"] == "call")
-    put_vol = sum(int(c.get("volume", 0)) for c in itm_rows if c["option_type"] == "put")
-    heavy = "ITM CALLS (below spot)" if call_vol >= put_vol else "ITM PUTS (above spot)"
     parts = ["READ (not a prediction):"]
     if max_pain_lb is not None:
         dirn = "down" if max_pain_lb < spot else "up"
+        # Derive crowd side from direction: down shakes ITM calls (below spot);
+        # up shakes ITM puts (above spot). This keeps dirn and heavy consistent.
+        heavy = "ITM CALLS (below spot)" if max_pain_lb < spot else "ITM PUTS (above spot)"
         parts.append(f"spot {spot:.1f}, max-pain-LB {max_pain_lb:.1f} — price likely pulled "
                      f"{dirn} toward {max_pain_lb:.1f} to shake the crowded {heavy}.")
     else:
