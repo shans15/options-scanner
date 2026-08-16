@@ -32,14 +32,17 @@ def score_flow_slope(
     if scale == 0:
         return 5.0
 
-    slope = _ols_slope(vals)
+    # Normalize to make slopes comparable across tickers of different sizes
+    norm = [v / scale for v in vals]
+
+    slope = _ols_slope(norm) * (len(norm) - 1)
     aligned = slope if setup_direction == "bullish" else -slope
     score = 5.0 + max(-1.0, min(1.0, aligned)) * 5.0
 
     # bounded acceleration tie-breaker (+/-1) when a full window is present
     if len(vals) >= 6:
-        first_a = _ols_slope(vals[:3])
-        last_a = _ols_slope(vals[3:])
+        first_a = _ols_slope(norm[:3]) * 2
+        last_a = _ols_slope(norm[3:]) * 2
         if setup_direction != "bullish":
             first_a, last_a = -first_a, -last_a
         if last_a > first_a and last_a > 0:
