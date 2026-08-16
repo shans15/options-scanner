@@ -101,31 +101,28 @@ def render_watchlist(
                 cand['flow_net_prem_series'] = flow_client.net_premium_series(ticker, flow_dates)
             except Exception as exc:
                 logger.warning("flow abstain for %s: %s", ticker, exc)
-        try:
-            fs = extract_features(cand, mc, days_to_earnings=days_to_earn)
-            cs = score_categories(fs)
-            grade = assign_grade(cs, vix_regime=cand.get('vix_regime'))
-            if grade not in ('A+', 'A'):
-                continue
-            structure, rationale = select_structure(fs)
-            composite = cs.composite()
-            sizing_pct = _SIZING_PCT[grade]
-            max_risk = account_size * sizing_pct
-            graded.append(GradedCandidate(
-                ticker=ticker,
-                strategy=cand.get('strategy', ''),
-                composite_score=composite,
-                grade=grade,
-                category_scores=cs,
-                feature_scores=fs,
-                structure=structure,
-                structure_rationale=rationale,
-                sizing_pct=sizing_pct,
-                max_risk_dollars=max_risk,
-                raw_candidate=cand,
-            ))
-        except Exception as exc:
-            logger.warning("scoring failed for %s: %s", ticker, exc)
+        fs = extract_features(cand, mc, days_to_earnings=days_to_earn)
+        cs = score_categories(fs)
+        grade = assign_grade(cs, vix_regime=cand.get('vix_regime'))
+        if grade not in ('A+', 'A'):
+            continue
+        structure, rationale = select_structure(fs)
+        composite = cs.composite()
+        sizing_pct = _SIZING_PCT[grade]
+        max_risk = account_size * sizing_pct
+        graded.append(GradedCandidate(
+            ticker=ticker,
+            strategy=cand.get('strategy', ''),
+            composite_score=composite,
+            grade=grade,
+            category_scores=cs,
+            feature_scores=fs,
+            structure=structure,
+            structure_rationale=rationale,
+            sizing_pct=sizing_pct,
+            max_risk_dollars=max_risk,
+            raw_candidate=cand,
+        ))
 
     # Sort: A+ first, then A; within grade, by composite descending.
     graded.sort(key=lambda g: (-_GRADE_RANK[g.grade], -g.composite_score))

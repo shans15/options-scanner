@@ -28,8 +28,10 @@ def test_flow_enabled_attaches_series(tmp_path, monkeypatch):
     captured = {}
     import scripts.aplus_watchlist as mod
     orig = mod.extract_features
-    monkeypatch.setattr(mod, "extract_features",
-                        lambda cand, mc, days_to_earnings=None: captured.setdefault("cand", cand) or orig(cand, mc, days_to_earnings=days_to_earnings))
+    def fake_extract(cand, mc, days_to_earnings=None):
+        captured["cand"] = cand
+        return orig(cand, mc, days_to_earnings=days_to_earnings)
+    monkeypatch.setattr(mod, "extract_features", fake_extract)
 
     render_watchlist(_write_scan(tmp_path), tmp_path, today=date(2026, 8, 14),
                      flow_enabled=True, flow_client=client)
