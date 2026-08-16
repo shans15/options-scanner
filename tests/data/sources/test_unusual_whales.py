@@ -152,3 +152,18 @@ def test_net_premium_refetches_after_ttl_expiry(tmp_path):
     now["t"] += 61                       # advance past TTL
     client.net_premium("SPY")
     assert len(session.calls) == 2
+
+
+import os as _os
+
+
+@pytest.mark.skipif(
+    _os.getenv("UW_LIVE") != "1" or not _os.getenv("UNUSUAL_WHALES_API"),
+    reason="live UnusualWhales test; set UW_LIVE=1 and UNUSUAL_WHALES_API to run",
+)
+def test_net_premium_live_smoke(tmp_path):
+    client = UnusualWhalesClient(cache_dir=tmp_path)
+    snap = client.net_premium("SPY")
+    assert snap.ticker == "SPY"
+    assert snap.tilt in {"bullish", "bearish", "neutral"}
+    assert isinstance(snap.net_premium, float)
