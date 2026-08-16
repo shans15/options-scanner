@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import logging
 import math
 import sys
 import traceback
 import warnings
-from datetime import date, datetime
+from datetime import date, datetime, timedelta as _timedelta
+from datetime import date as _date
 from pathlib import Path
 from typing import Optional
 
@@ -45,6 +47,21 @@ from domain.aplus.scoring import score_categories
 from domain.aplus.grading import assign_grade
 from domain.aplus.market_context import score_spx_trend, rank_sectors
 from domain.aplus.types import MarketContext
+
+# ---------------------------------------------------------------------------
+# Flow dates helper
+# ---------------------------------------------------------------------------
+
+def _trailing_sessions_before(as_of: str, n: int = 6) -> list:
+    """Return n weekday ISO-date strings strictly before as_of, oldest first."""
+    d = _date.fromisoformat(as_of) - _timedelta(days=1)
+    out: list = []
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d -= _timedelta(days=1)
+    return list(reversed(out))
+
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -131,6 +148,8 @@ def _load_parquet(ticker: str, cache_dir: Path) -> pd.DataFrame:
 
 def _slice_to(df: pd.DataFrame, as_of: pd.Timestamp) -> pd.DataFrame:
     """Return rows with normalized date index <= as_of."""
+    if df.empty:
+        return df
     return df[df.index <= as_of]
 
 
@@ -247,8 +266,19 @@ def compute_vix_pct_vs_7d(
 # Grade a single CSV row
 # ---------------------------------------------------------------------------
 
-def grade_row(row: dict, helpers: dict, liq_profile: str = "neutral") -> dict:
-    """Return the row augmented with composite_score, grade, and category scores."""
+def grade_row(
+    row: dict,
+    helpers: dict,
+    liq_profile: str = "neutral",
+    flow_enabled: bool = False,
+    flow_client=None,
+) -> dict:
+    """Return the row augmented with composite_score, grade, and category scores.
+
+    When flow_enabled=True and flow_client is provided, attaches the UW net-premium
+    series to the candidate before scoring. On error, abstains (leaves key absent →
+    neutral 5.0). When flow_enabled=False, behaves identically to the original.
+    """
     as_of = pd.Timestamp(row["as_of"])
     direction = str(row.get("direction", "bullish"))
     ticker = str(row.get("ticker", ""))
@@ -277,6 +307,17 @@ def grade_row(row: dict, helpers: dict, liq_profile: str = "neutral") -> dict:
             **_LIQ_FIXTURES[liq_profile],
         },
     }
+
+    # Attach flow series when enabled; abstain (do NOT set the key) on any error.
+    if flow_enabled and flow_client is not None:
+        try:
+            candidate['flow_net_prem_series'] = flow_client.net_premium_series(
+                ticker, _trailing_sessions_before(row['as_of'])
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "flow abstain %s %s: %s", ticker, row.get('as_of'), exc
+            )
 
     fs = extract_features(candidate, mc, days_to_earnings=None)
     cs = score_categories(fs)
@@ -326,7 +367,7 @@ def _ci_str(wins: int, n: int) -> str:
 # Console summary
 # ---------------------------------------------------------------------------
 
-def print_summary(graded: list[dict], total_input: int) -> None:
+def print_summary(graded: list[dict], total_input: int, flow_mode: str = "off") -> None:
     sep = "=" * 56
 
     n_graded = len(graded)
@@ -417,6 +458,37 @@ def print_summary(graded: list[dict], total_input: int) -> None:
         )
 
     # -------------------------------------------------------------------
+    # FLOW READOUT — Technical tertile win-rate (top vs bottom)
+    # When --flow on, cat_technical includes the flow slope feature.
+    # When --flow off, this reduces to the pre-existing Technical tertile split.
+    # -------------------------------------------------------------------
+    print(f"\nFLOW READOUT — Technical tertile (--flow {flow_mode})")
+    if flow_mode == "on":
+        print(f"  (cat_technical includes UW net-premium flow slope when --flow on)")
+    else:
+        print(f"  (cat_technical is flow-neutral; run --flow on for A/B comparison)")
+    print(f"  {'horizon':<8} | {'top-tertile':>11} | {'CI 95%':>16} | {'bot-tertile':>11} | {'CI 95%':>16} | {'lift':>6}")
+    print(f"  {'-'*8}-+-{'-'*11}-+-{'-'*16}-+-{'-'*11}-+-{'-'*16}-+-{'-'*6}")
+
+    tech_vals = [r["cat_technical"] for r in graded]
+    t33_tech = float(np.percentile(tech_vals, 66.7))
+    b33_tech = float(np.percentile(tech_vals, 33.3))
+    top_tech = [r for r in graded if r["cat_technical"] >= t33_tech]
+    bot_tech = [r for r in graded if r["cat_technical"] <= b33_tech]
+
+    for horizon in ("1d", "5d"):
+        nt, wt, pt = _win_rate(top_tech, horizon)
+        nb, wb, pb = _win_rate(bot_tech, horizon)
+        ci_top = _ci_str(wt, nt)
+        ci_bot = _ci_str(wb, nb)
+        lift_flow = pt - pb
+        print(
+            f"  {horizon:<8} | {pt:>10.1f}% | {ci_top:>16} | {pb:>10.1f}% | {ci_bot:>16} | {lift_flow:>+5.1f}%"
+        )
+
+    print(f"  NOTE: ~90-day sample (~{len(graded)} setups) — underpowered; treat as directional read, not proof.")
+
+    # -------------------------------------------------------------------
     # VERDICT
     # -------------------------------------------------------------------
     aplus_rows = [r for r in graded if r.get("grade") == "A+"]
@@ -491,7 +563,19 @@ def main() -> int:
              "'good' = healthy liquidity (~8.75 avg) — use to test whether the "
              "other four categories produce edge when liquidity is not the blocker.",
     )
+    parser.add_argument(
+        "--flow",
+        choices=["on", "off"],
+        default="off",
+        help="attach UW net-premium flow to the Technical score",
+    )
     args = parser.parse_args()
+
+    # Build flow client once if --flow on
+    flow_client = None
+    if args.flow == "on":
+        from data.sources.unusual_whales import UnusualWhalesClient
+        flow_client = UnusualWhalesClient(cache_ttl_seconds=30 * 86400)
 
     # Resolve input CSV
     input_csv: Optional[Path] = args.csv
@@ -538,7 +622,9 @@ def main() -> int:
         if i % 100 == 0 and i > 0:
             print(f"  {i}/{len(rows)} graded …")
         try:
-            graded.append(grade_row(row, helpers, liq_profile=args.liq))
+            graded.append(grade_row(row, helpers, liq_profile=args.liq,
+                                    flow_enabled=(args.flow == "on"),
+                                    flow_client=flow_client))
         except Exception as exc:
             errors += 1
             if errors <= 5:
@@ -551,7 +637,7 @@ def main() -> int:
         return 1
 
     # Console summary
-    print_summary(graded, total_input=len(rows))
+    print_summary(graded, total_input=len(rows), flow_mode=args.flow)
 
     # Save output CSV
     args.output_dir.mkdir(parents=True, exist_ok=True)
