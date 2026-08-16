@@ -41,3 +41,13 @@ def test_nones_are_dropped():
 def test_score_is_clamped():
     s = score_flow_slope([1, 10, 100, 1000, 10000, 100000], "bullish")
     assert 0.0 <= s <= 10.0
+
+
+def test_non_numeric_items_do_not_raise():
+    # bad items skipped; remaining rising values still score above neutral
+    assert score_flow_slope(["x", 1, 2, 3, 4, 5], "bullish") >= 5.0
+
+
+def test_nan_series_is_neutral():
+    import math as _m
+    assert score_flow_slope([_m.nan] * 6, "bullish") == 5.0

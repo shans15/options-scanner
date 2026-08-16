@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 
 def _ols_slope(ys: list[float]) -> float:
     n = len(ys)
@@ -24,12 +26,19 @@ def score_flow_slope(
     Pure. Rising net premium confirms a bullish setup (high score); falling
     confirms a bearish setup. Neutral 5.0 when there is too little signal.
     """
-    vals = [float(x) for x in (series or []) if x is not None]
+    vals = []
+    for x in (series or []):
+        if x is None:
+            continue
+        try:
+            vals.append(float(x))
+        except (TypeError, ValueError):
+            continue
     vals = vals[-window:]
     if len(vals) < 3:
         return 5.0
     scale = sum(abs(v) for v in vals) / len(vals)
-    if scale == 0:
+    if scale == 0 or not math.isfinite(scale):
         return 5.0
 
     # Normalize to make slopes comparable across tickers of different sizes
