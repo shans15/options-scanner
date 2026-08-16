@@ -7,6 +7,7 @@ _CATEGORY_FEATURES: dict[str, list[str]] = {
     'technical': [
         'tech_setup_type', 'tech_setup_strength', 'tech_weekly_ribbon_agreement',
         'tech_atr_pivot_position', 'tech_volume_zscore',
+        'tech_flow_slope',      # NEW: UW net-premium slope (direction-aware)
     ],
     'vol_vix': [
         'vol_vix_regime', 'vol_vix_zscore_30d', 'vol_vvix_level', 'vol_iv_percentile',

@@ -7,6 +7,8 @@ from __future__ import annotations
 from typing import Optional
 from datetime import date
 
+from domain.aplus.flow import score_flow_slope
+
 
 _SETUP_TYPE_SCORES = {
     'compression_breakout': 10.0,
@@ -216,12 +218,16 @@ def extract_features(
     vix_regime = candidate.get('vix_regime')
 
     values = {
-        # Technical (5)
+        # Technical (6)
         'tech_setup_type': score_setup_type(candidate.get('setup_name')),
         'tech_setup_strength': score_setup_strength(candidate.get('setup_strength')),
         'tech_weekly_ribbon_agreement': score_weekly_ribbon_agreement(candidate.get('weekly_ribbon_agreement')),
         'tech_atr_pivot_position': score_atr_pivot_position(spot, prev_close_proxy, atr_proxy),
         'tech_volume_zscore': score_volume_zscore(proxy_zscore),
+        'tech_flow_slope': score_flow_slope(
+            candidate.get('flow_net_prem_series'),
+            candidate.get('setup_direction', 'bullish'),
+        ),
         # Vol/VIX (4)
         'vol_vix_regime': score_vix_regime(vix_regime),
         'vol_vix_zscore_30d': score_vix_zscore_30d(vix_z),

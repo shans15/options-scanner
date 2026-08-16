@@ -6,7 +6,7 @@ def _build_fs(uniform: float) -> FeatureScores:
     keys = [
         # Technical
         'tech_setup_type', 'tech_setup_strength', 'tech_weekly_ribbon_agreement',
-        'tech_atr_pivot_position', 'tech_volume_zscore',
+        'tech_atr_pivot_position', 'tech_volume_zscore', 'tech_flow_slope',
         # Vol/VIX
         'vol_vix_regime', 'vol_vix_zscore_30d', 'vol_vvix_level', 'vol_iv_percentile',
         # Catalyst
@@ -44,6 +44,7 @@ def test_score_categories_partial_weights_correctly():
     fs.values['tech_weekly_ribbon_agreement'] = 10.0
     fs.values['tech_atr_pivot_position'] = 10.0
     fs.values['tech_volume_zscore'] = 10.0
+    fs.values['tech_flow_slope'] = 10.0
     cs = score_categories(fs)
     assert cs.technical == 10.0
     assert cs.vol_vix == 0.0
@@ -54,7 +55,7 @@ def test_score_categories_handles_missing_keys_as_neutral():
     # If a feature key is missing entirely, treat it as neutral (5)
     fs = FeatureScores(values={'tech_setup_type': 10.0})
     cs = score_categories(fs)
-    # Only one of five technical features is present; others default to 5.
+    # Only one of six technical features is present; others default to 5.
     assert 4.5 < cs.technical < 7.0
 
 
