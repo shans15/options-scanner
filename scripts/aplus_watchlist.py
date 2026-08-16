@@ -11,10 +11,13 @@ from __future__ import annotations
 import argparse
 import functools
 import json
+import logging
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 try:
     from dotenv import load_dotenv
@@ -50,11 +53,24 @@ _OPS_RULES: dict = {
 }
 
 
+def _trailing_sessions(today: date, n: int = 6) -> list[str]:
+    """The n most recent weekdays strictly before `today`, oldest first (YYYY-MM-DD)."""
+    out: list[str] = []
+    d = today - timedelta(days=1)
+    while len(out) < n:
+        if d.weekday() < 5:  # Mon-Fri
+            out.append(d.isoformat())
+        d -= timedelta(days=1)
+    return list(reversed(out))
+
+
 def render_watchlist(
     scan_path: Path,
     out_dir: Path,
     account_size: float = 10000.0,
     today: Optional[date] = None,
+    flow_enabled: bool = True,
+    flow_client=None,
 ) -> list[GradedCandidate]:
     """Read scan JSON, grade candidates, write output. Returns the graded list."""
     today = today or date.today()
@@ -67,32 +83,49 @@ def render_watchlist(
 
     mc = _fetch_market_context(today)
 
+    if flow_enabled and flow_client is None:
+        from data.sources.unusual_whales import UnusualWhalesClient
+        try:
+            flow_client = UnusualWhalesClient(cache_ttl_seconds=30 * 86400)
+        except Exception as exc:      # missing key etc. — degrade gracefully
+            logger.warning("flow disabled (client init failed): %s", exc)
+            flow_enabled = False
+    flow_dates = _trailing_sessions(today) if flow_enabled else []
+
     graded: list[GradedCandidate] = []
     for cand in candidates:
         ticker = cand.get('contract', {}).get('ticker', '')
         days_to_earn = _fetch_days_to_earnings(ticker)
-        fs = extract_features(cand, mc, days_to_earnings=days_to_earn)
-        cs = score_categories(fs)
-        grade = assign_grade(cs, vix_regime=cand.get('vix_regime'))
-        if grade not in ('A+', 'A'):
-            continue
-        structure, rationale = select_structure(fs)
-        composite = cs.composite()
-        sizing_pct = _SIZING_PCT[grade]
-        max_risk = account_size * sizing_pct
-        graded.append(GradedCandidate(
-            ticker=ticker,
-            strategy=cand.get('strategy', ''),
-            composite_score=composite,
-            grade=grade,
-            category_scores=cs,
-            feature_scores=fs,
-            structure=structure,
-            structure_rationale=rationale,
-            sizing_pct=sizing_pct,
-            max_risk_dollars=max_risk,
-            raw_candidate=cand,
-        ))
+        if flow_enabled:
+            try:
+                cand['flow_net_prem_series'] = flow_client.net_premium_series(ticker, flow_dates)
+            except Exception as exc:
+                logger.warning("flow abstain for %s: %s", ticker, exc)
+        try:
+            fs = extract_features(cand, mc, days_to_earnings=days_to_earn)
+            cs = score_categories(fs)
+            grade = assign_grade(cs, vix_regime=cand.get('vix_regime'))
+            if grade not in ('A+', 'A'):
+                continue
+            structure, rationale = select_structure(fs)
+            composite = cs.composite()
+            sizing_pct = _SIZING_PCT[grade]
+            max_risk = account_size * sizing_pct
+            graded.append(GradedCandidate(
+                ticker=ticker,
+                strategy=cand.get('strategy', ''),
+                composite_score=composite,
+                grade=grade,
+                category_scores=cs,
+                feature_scores=fs,
+                structure=structure,
+                structure_rationale=rationale,
+                sizing_pct=sizing_pct,
+                max_risk_dollars=max_risk,
+                raw_candidate=cand,
+            ))
+        except Exception as exc:
+            logger.warning("scoring failed for %s: %s", ticker, exc)
 
     # Sort: A+ first, then A; within grade, by composite descending.
     graded.sort(key=lambda g: (-_GRADE_RANK[g.grade], -g.composite_score))
@@ -173,8 +206,13 @@ def main(argv: list[str]) -> int:
     p.add_argument('--scan', type=str, default='output/scans/latest.json')
     p.add_argument('--out', type=str, default='output/aplus')
     p.add_argument('--account-size', type=float, default=10000.0)
+    p.add_argument('--flow', dest='flow', action='store_true', default=True,
+                   help='attach UnusualWhales net-premium flow (default on)')
+    p.add_argument('--no-flow', dest='flow', action='store_false',
+                   help='disable flow enrichment')
     args = p.parse_args(argv)
-    render_watchlist(Path(args.scan), Path(args.out), args.account_size)
+    render_watchlist(Path(args.scan), Path(args.out), args.account_size,
+                     flow_enabled=args.flow)
     return 0
 
 

@@ -108,7 +108,8 @@ def cmd_aplus_watchlist(args) -> int:
     if not scan_path.exists():
         print(f"Scan file not found: {scan_path}", file=sys.stderr)
         return 2
-    render_watchlist(scan_path, Path(args.out), account_size=args.account_size)
+    render_watchlist(scan_path, Path(args.out), account_size=args.account_size,
+                     flow_enabled=args.flow)
     return 0
 
 
@@ -148,6 +149,8 @@ def main() -> int:
                    help='Output directory for latest.json')
     a.add_argument('--account-size', type=float, default=1000.0,
                    help='Account size for sizing recommendations (default $1000)')
+    a.add_argument('--flow', dest='flow', action='store_true', default=True)
+    a.add_argument('--no-flow', dest='flow', action='store_false')
     a.set_defaults(func=cmd_aplus_watchlist)
 
     args = p.parse_args()
