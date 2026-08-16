@@ -40,6 +40,13 @@ class NetPremiumSnapshot:
     as_of: str
 
 
+def daily_net_prem(ticks: list[dict]) -> float:
+    """Σ net_call_premium − Σ net_put_premium over a day's per-minute ticks. Pure."""
+    call = sum(float(t.get("net_call_premium", 0) or 0) for t in ticks)
+    put = sum(float(t.get("net_put_premium", 0) or 0) for t in ticks)
+    return call - put
+
+
 def parse_net_premium(payload: dict, ticker: str) -> NetPremiumSnapshot:
     """Map a net-prem-ticks payload to a snapshot. Pure — no I/O.
 
@@ -115,15 +122,27 @@ class UnusualWhalesClient:
                 raise UnusualWhalesError(f"invalid JSON from UnusualWhales: {exc}")
         raise UnusualWhalesError("request failed after retries")
 
-    def net_premium(self, ticker: str, date: str | None = None) -> NetPremiumSnapshot:
-        path = f"/api/stock/{ticker}/net-prem-ticks"
-        params: dict = {} if date is None else {"date": date}
+    def _get_cached(self, path: str, params: dict) -> dict:
         key = self._cache_key(path, params)
         payload = self._read_cache(key)
         if payload is None:
             payload = self._get(path, params)
             self._write_cache(key, payload)
+        return payload
+
+    def net_premium(self, ticker: str, date: str | None = None) -> NetPremiumSnapshot:
+        path = f"/api/stock/{ticker}/net-prem-ticks"
+        params: dict = {} if date is None else {"date": date}
+        payload = self._get_cached(path, params)
         return parse_net_premium(payload, ticker)
+
+    def net_premium_daily(self, ticker: str, date: str) -> float:
+        path = f"/api/stock/{ticker}/net-prem-ticks"
+        payload = self._get_cached(path, {"date": date})
+        return daily_net_prem(payload.get("data", []))
+
+    def net_premium_series(self, ticker: str, dates: list[str]) -> list[float]:
+        return [self.net_premium_daily(ticker, d) for d in dates]
 
     def _cache_key(self, path: str, params: dict) -> str:
         raw = path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params))

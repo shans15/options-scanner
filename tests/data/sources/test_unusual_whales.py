@@ -201,3 +201,51 @@ def test_net_premium_live_smoke(tmp_path):
     assert snap.ticker == "SPY"
     assert snap.tilt in {"bullish", "bearish", "neutral"}
     assert isinstance(snap.net_premium, float)
+
+
+from data.sources.unusual_whales import daily_net_prem
+
+
+def test_daily_net_prem_sums_signed_premiums():
+    ticks = [
+        {"net_call_premium": "500000", "net_put_premium": "200000"},
+        {"net_call_premium": "100000", "net_put_premium": "-50000"},
+    ]
+    # calls 600000 - puts 150000 = 450000
+    assert daily_net_prem(ticks) == pytest.approx(450000.0)
+
+
+def test_daily_net_prem_empty_is_zero():
+    assert daily_net_prem([]) == 0.0
+
+
+def _ticks_payload(call, put):
+    return {"data": [{"net_call_premium": str(call), "net_put_premium": str(put),
+                      "tape_time": "t"}]}
+
+
+def test_net_premium_daily_aggregates(tmp_path):
+    session = _FakeSession([_FakeResponse(200, _ticks_payload(300, 100))])
+    client = _client(session, cache_dir=tmp_path)
+    assert client.net_premium_daily("SPY", "2026-08-14") == pytest.approx(200.0)
+    assert session.calls[0]["url"].endswith("/api/stock/SPY/net-prem-ticks")
+    assert session.calls[0]["params"] == {"date": "2026-08-14"}
+
+
+def test_net_premium_daily_is_cached(tmp_path):
+    session = _FakeSession([_FakeResponse(200, _ticks_payload(300, 100))])
+    client = _client(session, cache_dir=tmp_path)
+    client.net_premium_daily("SPY", "2026-08-14")
+    client.net_premium_daily("SPY", "2026-08-14")
+    assert len(session.calls) == 1  # second call served from cache
+
+
+def test_net_premium_series_one_call_per_date(tmp_path):
+    session = _FakeSession([
+        _FakeResponse(200, _ticks_payload(300, 100)),
+        _FakeResponse(200, _ticks_payload(500, 100)),
+    ])
+    client = _client(session, cache_dir=tmp_path)
+    out = client.net_premium_series("SPY", ["2026-08-13", "2026-08-14"])
+    assert out == [pytest.approx(200.0), pytest.approx(400.0)]
+    assert len(session.calls) == 2
