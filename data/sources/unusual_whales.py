@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import time
@@ -106,3 +108,37 @@ class UnusualWhalesClient:
             except ValueError as exc:
                 raise UnusualWhalesError(f"invalid JSON from UnusualWhales: {exc}")
         raise UnusualWhalesError("request failed after retries")
+
+    def net_premium(self, ticker: str, date: str | None = None) -> NetPremiumSnapshot:
+        path = f"/api/stock/{ticker}/net-prem-ticks"
+        params: dict = {} if date is None else {"date": date}
+        key = self._cache_key(path, params)
+        payload = self._read_cache(key)
+        if payload is None:
+            payload = self._get(path, params)
+            self._write_cache(key, payload)
+        return parse_net_premium(payload, ticker)
+
+    def _cache_key(self, path: str, params: dict) -> str:
+        raw = path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
+        return hashlib.sha1(raw.encode()).hexdigest()
+
+    def _cache_path(self, key: str) -> Path:
+        return self._cache_dir / f"{key}.json"
+
+    def _read_cache(self, key: str) -> dict | None:
+        p = self._cache_path(key)
+        if not p.exists():
+            return None
+        try:
+            data = json.loads(p.read_text())
+        except (ValueError, OSError):
+            return None
+        if self._clock() - data.get("fetched_at", 0) >= self._cache_ttl:
+            return None
+        return data.get("payload")
+
+    def _write_cache(self, key: str, payload: dict) -> None:
+        self._cache_path(key).write_text(
+            json.dumps({"fetched_at": self._clock(), "payload": payload})
+        )

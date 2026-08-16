@@ -114,3 +114,41 @@ def test_get_server_error_retries_then_succeeds():
     with patch("data.sources.unusual_whales.time.sleep"):
         assert _client(session)._get("/api/ping", {}) == {"ok": True}
     assert len(session.calls) == 2
+
+
+def _net_prem_payload():
+    return {"data": [{"tape_time": "t", "net_call_premium": "300", "net_put_premium": "100"}]}
+
+
+def test_net_premium_returns_snapshot(tmp_path):
+    session = _FakeSession([_FakeResponse(200, _net_prem_payload())])
+    client = _client(session, cache_dir=tmp_path)
+    snap = client.net_premium("SPY")
+    assert snap.ticker == "SPY"
+    assert snap.net_premium == pytest.approx(200.0)
+    assert snap.tilt == "bullish"
+    assert session.calls[0]["url"].endswith("/api/stock/SPY/net-prem-ticks")
+
+
+def test_net_premium_cache_hit_skips_second_http_call(tmp_path):
+    session = _FakeSession([_FakeResponse(200, _net_prem_payload())])
+    client = _client(session, cache_dir=tmp_path)
+    client.net_premium("SPY")
+    client.net_premium("SPY")            # second call must not hit transport
+    assert len(session.calls) == 1
+
+
+def test_net_premium_refetches_after_ttl_expiry(tmp_path):
+    now = {"t": 1000.0}
+    session = _FakeSession([
+        _FakeResponse(200, _net_prem_payload()),
+        _FakeResponse(200, _net_prem_payload()),
+    ])
+    client = UnusualWhalesClient(
+        api_key="test-key", session=session, cache_dir=tmp_path,
+        cache_ttl_seconds=60, clock=lambda: now["t"],
+    )
+    client.net_premium("SPY")
+    now["t"] += 61                       # advance past TTL
+    client.net_premium("SPY")
+    assert len(session.calls) == 2
