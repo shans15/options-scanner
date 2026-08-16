@@ -90,7 +90,13 @@ class UnusualWhalesClient:
             "Accept": "application/json",
         }
         for attempt in range(len(_BACKOFFS) + 1):
-            resp = self._session.get(url, params=params, headers=headers, timeout=15)
+            try:
+                resp = self._session.get(url, params=params, headers=headers, timeout=15)
+            except requests.RequestException as exc:
+                if attempt < len(_BACKOFFS):
+                    time.sleep(_BACKOFFS[attempt])
+                    continue
+                raise UnusualWhalesError(f"request failed: {exc}") from exc
             status = resp.status_code
             if status in (401, 403):
                 raise UnusualWhalesAuthError(f"UnusualWhales auth failed ({status})")
@@ -131,7 +137,7 @@ class UnusualWhalesClient:
         if not p.exists():
             return None
         try:
-            data = json.loads(p.read_text())
+            data = json.loads(p.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             return None
         if self._clock() - data.get("fetched_at", 0) >= self._cache_ttl:
@@ -140,5 +146,6 @@ class UnusualWhalesClient:
 
     def _write_cache(self, key: str, payload: dict) -> None:
         self._cache_path(key).write_text(
-            json.dumps({"fetched_at": self._clock(), "payload": payload})
+            json.dumps({"fetched_at": self._clock(), "payload": payload}),
+            encoding="utf-8",
         )

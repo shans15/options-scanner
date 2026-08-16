@@ -1,8 +1,10 @@
 import json
+import os as _os
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import requests
 
 from data.sources.unusual_whales import (
     NetPremiumSnapshot,
@@ -59,7 +61,11 @@ class _FakeResponse:
 
 
 class _FakeSession:
-    """Returns queued responses in order; records calls."""
+    """Returns queued responses in order; records calls.
+
+    If a queued item is an Exception instance it is raised instead of returned,
+    allowing tests to simulate transport-level failures (e.g. ConnectionError).
+    """
 
     def __init__(self, responses):
         self._responses = list(responses)
@@ -67,7 +73,10 @@ class _FakeSession:
 
     def get(self, url, params=None, headers=None, timeout=None):
         self.calls.append({"url": url, "params": params, "headers": headers})
-        return self._responses.pop(0)
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 def _client(session, **kw):
@@ -154,7 +163,32 @@ def test_net_premium_refetches_after_ttl_expiry(tmp_path):
     assert len(session.calls) == 2
 
 
-import os as _os
+def test_get_network_error_retries_then_succeeds():
+    """A transient ConnectionError on the first attempt should be retried; success on second."""
+    session = _FakeSession([
+        requests.ConnectionError("simulated connection drop"),
+        _FakeResponse(200, {"ok": True}),
+    ])
+    with patch("data.sources.unusual_whales.time.sleep") as sleep:
+        result = _client(session)._get("/api/ping", {})
+    assert result == {"ok": True}
+    assert len(session.calls) == 2       # one retry
+    assert sleep.call_count == 1
+
+
+def test_get_network_error_exhausts_retries_raises_unusual_whales_error():
+    """ConnectionError on every attempt should raise UnusualWhalesError after all retries."""
+    session = _FakeSession([
+        requests.ConnectionError("drop 1"),
+        requests.ConnectionError("drop 2"),
+        requests.ConnectionError("drop 3"),
+        requests.ConnectionError("drop 4"),
+    ])
+    with patch("data.sources.unusual_whales.time.sleep") as sleep:
+        with pytest.raises(UnusualWhalesError, match="request failed"):
+            _client(session)._get("/api/ping", {})
+    assert len(session.calls) == 4       # initial + 3 retries
+    assert sleep.call_count == 3
 
 
 @pytest.mark.skipif(
