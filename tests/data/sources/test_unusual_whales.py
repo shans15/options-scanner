@@ -268,6 +268,14 @@ def test_parse_gex_per_strike_skips_malformed():
     assert parse_gex_per_strike(payload) == {500.0: pytest.approx(1.0)}
 
 
+def test_parse_gex_per_strike_accumulates_duplicate_strikes():
+    payload = {"data": [
+        {"strike": "500", "call_gex": "3.0", "put_gex": "-1.0"},  # net 2.0
+        {"strike": "500", "call_gex": "1.0", "put_gex": "-2.0"},  # net -1.0
+    ]}
+    assert parse_gex_per_strike(payload) == {500.0: pytest.approx(1.0)}
+
+
 def test_parse_gex_regime_finds_date():
     payload = {"data": [
         {"date": "2026-08-13", "call_gamma": "10", "put_gamma": "-4"},
@@ -292,6 +300,16 @@ def test_gex_per_strike_native_calls_endpoint(tmp_path):
     assert out == {500.0: pytest.approx(2.0)}
     assert session.calls[0]["url"].endswith("/api/stock/SPY/greek-exposure/strike")
     assert session.calls[0]["params"] == {"date": "2026-08-14"}
+
+
+def test_gex_per_strike_native_no_date_sends_empty_params(tmp_path):
+    payload = {"data": [{"strike": "500", "call_gex": "3", "put_gex": "-1"}]}
+    session = _FakeSession([_FakeResponse(200, payload)])
+    client = _client(session, cache_dir=tmp_path)
+    out = client.gex_per_strike_native("SPY")
+    assert out == {500.0: pytest.approx(2.0)}
+    assert session.calls[0]["url"].endswith("/api/stock/SPY/greek-exposure/strike")
+    assert session.calls[0]["params"] == {}
 
 
 def test_gex_regime_daily_one_cached_call_per_ticker(tmp_path):
