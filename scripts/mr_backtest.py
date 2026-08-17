@@ -82,13 +82,24 @@ def build_loader(days: int = 90):
 
 def run_backtest(tickers: list, loader, output_path: str, regime_fn=None) -> int:
     all_trades = []
+    # Counter for ticker-days where regime_fn returned a non-standard value (abstained to approx)
+    abstained_counter = [0]
+
+    wrapped_regime_fn = None
+    if regime_fn is not None:
+        def wrapped_regime_fn(ticker, day):
+            result = regime_fn(ticker, day)
+            if result not in ('POSITIVE', 'NEGATIVE'):
+                abstained_counter[0] += 1
+            return result
+
     for t in tickers:
         try:
             bars, vix = loader(t)
         except Exception as exc:
             print(f'SKIP {t}: {exc}')
             continue
-        trades = walk_forward(ticker=t, bars=bars, vix_series=vix, regime_fn=regime_fn)
+        trades = walk_forward(ticker=t, bars=bars, vix_series=vix, regime_fn=wrapped_regime_fn)
         all_trades.extend(trades)
         print(f'{t}: {len(trades)} signals fired')
 
@@ -103,6 +114,8 @@ def run_backtest(tickers: list, loader, output_path: str, regime_fn=None) -> int
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     Path(output_path).write_text(json.dumps(report, indent=2, default=str))
 
+    if regime_fn is not None:
+        print(f'GEX real mode: {abstained_counter[0]} ticker-days abstained to approx')
     print()
     print('=== MR BACKTEST SUMMARY ===')
     for bucket in ('high_mr', 'medium_mr'):

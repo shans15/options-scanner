@@ -55,6 +55,9 @@ def make_gex_fetcher(mode, uw_client, sources):
     def _uw(ticker):
         try:
             per_strike = uw_client.gex_per_strike_native(ticker)
+            if not per_strike:
+                logger.warning("UW GEX empty for %s; falling back to chain", ticker)
+                return _chain(ticker)
             spot = fetch_with_fallback(sources, 'fetch_spot', ticker)
             return build_context_uw(ticker=ticker, spot=spot, per_strike=per_strike)
         except Exception as exc:
