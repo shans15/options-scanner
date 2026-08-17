@@ -12,6 +12,8 @@ from data.sources.unusual_whales import (
     UnusualWhalesClient,
     UnusualWhalesError,
     UnusualWhalesRateLimitError,
+    parse_gex_per_strike,
+    parse_gex_regime,
     parse_net_premium,
 )
 
@@ -249,3 +251,57 @@ def test_net_premium_series_one_call_per_date(tmp_path):
     out = client.net_premium_series("SPY", ["2026-08-13", "2026-08-14"])
     assert out == [pytest.approx(200.0), pytest.approx(400.0)]
     assert len(session.calls) == 2
+
+
+def test_parse_gex_per_strike_sums_call_and_put():
+    payload = {"data": [
+        {"strike": "500", "call_gex": "3.0", "put_gex": "-1.0"},
+        {"strike": "510", "call_gex": "2.0", "put_gex": "-5.0"},
+    ]}
+    out = parse_gex_per_strike(payload)
+    assert out[500.0] == pytest.approx(2.0)
+    assert out[510.0] == pytest.approx(-3.0)
+
+
+def test_parse_gex_per_strike_skips_malformed():
+    payload = {"data": [{"strike": "x", "call_gex": "1"}, {"strike": "500", "call_gex": "1", "put_gex": "0"}]}
+    assert parse_gex_per_strike(payload) == {500.0: pytest.approx(1.0)}
+
+
+def test_parse_gex_regime_finds_date():
+    payload = {"data": [
+        {"date": "2026-08-13", "call_gamma": "10", "put_gamma": "-4"},
+        {"date": "2026-08-14", "call_gamma": "3", "put_gamma": "-9"},
+    ]}
+    assert parse_gex_regime(payload, "2026-08-13") == pytest.approx(6.0)
+    assert parse_gex_regime(payload, "2026-08-14") == pytest.approx(-6.0)
+
+
+def test_parse_gex_regime_missing_date_raises():
+    with pytest.raises(UnusualWhalesError):
+        parse_gex_regime({"data": [{"date": "2026-08-13", "call_gamma": "1", "put_gamma": "0"}]}, "2026-08-14")
+    with pytest.raises(UnusualWhalesError):
+        parse_gex_regime({"data": []}, "2026-08-14")
+
+
+def test_gex_per_strike_native_calls_endpoint(tmp_path):
+    payload = {"data": [{"strike": "500", "call_gex": "3", "put_gex": "-1"}]}
+    session = _FakeSession([_FakeResponse(200, payload)])
+    client = _client(session, cache_dir=tmp_path)
+    out = client.gex_per_strike_native("SPY", "2026-08-14")
+    assert out == {500.0: pytest.approx(2.0)}
+    assert session.calls[0]["url"].endswith("/api/stock/SPY/greek-exposure/strike")
+    assert session.calls[0]["params"] == {"date": "2026-08-14"}
+
+
+def test_gex_regime_daily_one_cached_call_per_ticker(tmp_path):
+    payload = {"data": [
+        {"date": "2026-08-13", "call_gamma": "10", "put_gamma": "-4"},
+        {"date": "2026-08-14", "call_gamma": "3", "put_gamma": "-9"},
+    ]}
+    session = _FakeSession([_FakeResponse(200, payload)])
+    client = _client(session, cache_dir=tmp_path)
+    assert client.gex_regime_daily("SPY", "2026-08-13") == pytest.approx(6.0)
+    assert client.gex_regime_daily("SPY", "2026-08-14") == pytest.approx(-6.0)  # served from cache
+    assert len(session.calls) == 1
+    assert session.calls[0]["url"].endswith("/api/stock/SPY/greek-exposure")

@@ -70,6 +70,27 @@ def parse_net_premium(payload: dict, ticker: str) -> NetPremiumSnapshot:
     )
 
 
+def parse_gex_per_strike(payload: dict) -> dict[float, float]:
+    """Net GEX per strike (call_gex + put_gex; put already signed). Pure."""
+    out: dict[float, float] = {}
+    for row in payload.get("data", []):
+        try:
+            k = float(row["strike"])
+            g = float(row.get("call_gex", 0) or 0) + float(row.get("put_gex", 0) or 0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[k] = out.get(k, 0.0) + g
+    return out
+
+
+def parse_gex_regime(payload: dict, date: str) -> float:
+    """Net dealer gamma (call_gamma + put_gamma) for `date`. Raises if absent."""
+    for row in payload.get("data", []):
+        if row.get("date") == date:
+            return float(row.get("call_gamma", 0) or 0) + float(row.get("put_gamma", 0) or 0)
+    raise UnusualWhalesError(f"no greek-exposure row for {date}")
+
+
 class UnusualWhalesClient:
     """Standalone UnusualWhales enrichment client (not a DataSource)."""
 
@@ -143,6 +164,16 @@ class UnusualWhalesClient:
 
     def net_premium_series(self, ticker: str, dates: list[str]) -> list[float]:
         return [self.net_premium_daily(ticker, d) for d in dates]
+
+    def gex_per_strike_native(self, ticker: str, date: str | None = None) -> dict[float, float]:
+        path = f"/api/stock/{ticker}/greek-exposure/strike"
+        params: dict = {} if date is None else {"date": date}
+        return parse_gex_per_strike(self._get_cached(path, params))
+
+    def gex_regime_daily(self, ticker: str, date: str) -> float:
+        # one cached call per ticker fetches the whole daily series; filter in memory
+        payload = self._get_cached(f"/api/stock/{ticker}/greek-exposure", {})
+        return parse_gex_regime(payload, date)
 
     def _cache_key(self, path: str, params: dict) -> str:
         raw = path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
