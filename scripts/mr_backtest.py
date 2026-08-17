@@ -80,7 +80,7 @@ def build_loader(days: int = 90):
     return loader
 
 
-def run_backtest(tickers: list, loader, output_path: str) -> int:
+def run_backtest(tickers: list, loader, output_path: str, regime_fn=None) -> int:
     all_trades = []
     for t in tickers:
         try:
@@ -88,7 +88,7 @@ def run_backtest(tickers: list, loader, output_path: str) -> int:
         except Exception as exc:
             print(f'SKIP {t}: {exc}')
             continue
-        trades = walk_forward(ticker=t, bars=bars, vix_series=vix)
+        trades = walk_forward(ticker=t, bars=bars, vix_series=vix, regime_fn=regime_fn)
         all_trades.extend(trades)
         print(f'{t}: {len(trades)} signals fired')
 
@@ -119,15 +119,24 @@ def main(argv=None) -> int:
                    help='Report output path (default: output/mr/backtest_YYYY-MM-DD.json)')
     p.add_argument('--days', type=int, default=90,
                    help='Days of history to consider (default 90)')
+    p.add_argument('--gex', choices=['real', 'approx'], default='approx',
+                   help='backtest GEX regime: real (UW daily) or approx (VIX+range proxy)')
     args = p.parse_args(argv)
 
     if args.output is None:
         today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         args.output = DEFAULT_OUTPUT_TEMPLATE.format(date=today)
 
+    regime_fn = None
+    if args.gex == 'real':
+        from data.sources.unusual_whales import UnusualWhalesClient
+        uw = UnusualWhalesClient(cache_ttl_seconds=30 * 86400)
+        def regime_fn(ticker, day):
+            return 'POSITIVE' if uw.gex_regime_daily(ticker, day.isoformat()) > 0 else 'NEGATIVE'
+
     tickers = load_universe(args.universe)
     loader = build_loader(days=args.days)
-    return run_backtest(tickers=tickers, loader=loader, output_path=args.output)
+    return run_backtest(tickers=tickers, loader=loader, output_path=args.output, regime_fn=regime_fn)
 
 
 if __name__ == '__main__':

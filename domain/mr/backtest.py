@@ -132,10 +132,19 @@ def walk_forward(
     ticker: str,
     bars: pd.DataFrame,
     vix_series: pd.Series,
+    regime_fn=None,
 ) -> list:
     """Walk day-by-day, bar-by-bar. Emit a BacktestTrade every time a
     signal fires with score >= 60 (MEDIUM or HIGH). Warm-up: skip
-    signals before bar index 30 (~2.5 hours into session)."""
+    signals before bar index 30 (~2.5 hours into session).
+
+    Args:
+        regime_fn: optional callable(ticker, date) -> 'POSITIVE'|'NEGATIVE'.
+            When provided, each day's regime label is sourced from this function.
+            If it raises or returns an unrecognised value, falls back to
+            approximate_gex_regime for that day. When None (default), always
+            uses the approximation — preserving the original behaviour exactly.
+    """
     if bars is None or len(bars) == 0:
         return []
     trades = []
@@ -145,7 +154,16 @@ def walk_forward(
         if len(day_bars) < 30:
             continue
         vix_today = float(vix_series.reindex(day_bars.index, method='nearest').mean())
-        regime = approximate_gex_regime(day_bars['close'], vix_today)
+        day_date = day_bars.index[0].date()
+        if regime_fn is not None:
+            try:
+                regime = regime_fn(ticker, day_date)
+                if regime not in ('POSITIVE', 'NEGATIVE'):
+                    raise ValueError('bad regime')
+            except Exception:
+                regime = approximate_gex_regime(day_bars['close'], vix_today)
+        else:
+            regime = approximate_gex_regime(day_bars['close'], vix_today)
 
         for i in range(30, len(day_bars) - 1):
             past = day_bars.iloc[: i + 1]
