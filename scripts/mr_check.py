@@ -2,6 +2,8 @@
 
 Usage:
     python -m scripts.mr_check SPY
+    python -m scripts.mr_check SPY --gex uw      # UW-native GEX with chain fallback (default)
+    python -m scripts.mr_check SPY --gex chain   # chain-derived GEX only (legacy behavior)
 """
 from __future__ import annotations
 import argparse
@@ -15,34 +17,7 @@ except ImportError:
     pass
 
 from domain.mr.orchestrator import scan_ticker
-
-
-def build_fetchers():
-    """Same wiring as scripts.mr_scan.build_fetchers — duplicated here so
-    each script imports independently and can be run standalone."""
-    from data.sources.factory import default_sources
-    from data.sources.intraday_bars import fetch_intraday_bars_5m
-    from data.fallback import fetch_with_fallback
-    from domain.gex.compute import build_context
-
-    sources = default_sources()
-    schwab = next((s for s in sources if s.__class__.__name__ == 'SchwabSource'), sources[0])
-
-    def fetch_bars(ticker: str):
-        return fetch_intraday_bars_5m(schwab, ticker)
-
-    def fetch_gex_context(ticker: str):
-        chain = fetch_with_fallback(sources, 'fetch_option_chain', ticker)
-        try:
-            spot = fetch_with_fallback(sources, 'fetch_spot', ticker)
-        except Exception:
-            spot = chain[0].spot_price if chain else 0.0
-        return build_context(ticker=ticker, chain=chain, spot=spot, max_dte=7)
-
-    def fetch_chain(ticker: str):
-        return fetch_with_fallback(sources, 'fetch_option_chain', ticker)
-
-    return fetch_bars, fetch_gex_context, fetch_chain
+from scripts.mr_scan import build_fetchers
 
 
 def _render(sig) -> None:
@@ -76,9 +51,11 @@ def _render(sig) -> None:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description='Intraday MR single-ticker check')
     p.add_argument('ticker')
+    p.add_argument('--gex', choices=['uw', 'chain'], default='uw',
+                   help='GEX source: uw (native, chain fallback) or chain')
     args = p.parse_args(argv)
 
-    fetch_bars, fetch_ctx, fetch_chain = build_fetchers()
+    fetch_bars, fetch_ctx, fetch_chain = build_fetchers(gex_mode=args.gex)
     result = scan_ticker(args.ticker.upper(), fetch_bars, fetch_ctx, fetch_chain)
     if isinstance(result, dict):
         print(f"SKIPPED {result['ticker']}: {result['reason']}", file=sys.stderr)

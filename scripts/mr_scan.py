@@ -5,10 +5,13 @@ Usage:
     python -m scripts.mr_scan --universe data/universe/mr_universe.json
     python -m scripts.mr_scan --output output/mr/latest.json
     python -m scripts.mr_scan --high-only     # print only HIGH_MR to stdout
+    python -m scripts.mr_scan --gex uw        # UW-native GEX with chain fallback (default)
+    python -m scripts.mr_scan --gex chain     # chain-derived GEX only (legacy behavior)
 """
 from __future__ import annotations
 import argparse
 import json
+import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,7 +24,11 @@ except ImportError:
 
 from domain.mr.orchestrator import scan_ticker
 from domain.mr.report import build_report, report_to_json
+from domain.gex.compute import build_context
+from domain.gex.uw_context import build_context_uw
+from data.fallback import fetch_with_fallback
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_UNIVERSE = 'data/universe/mr_universe.json'
 DEFAULT_OUTPUT = 'output/mr/latest.json'
@@ -33,28 +40,53 @@ def load_universe(path: str) -> list:
     return [t.upper() for t in data['tickers']]
 
 
-def build_fetchers():
-    """Return (fetch_bars, fetch_gex_context, fetch_chain) closures."""
-    from data.sources.factory import default_sources
-    from data.sources.intraday_bars import fetch_intraday_bars_5m
-    from data.fallback import fetch_with_fallback
-    from domain.gex.compute import build_context
-
-    sources = default_sources()
-    # Schwab is expected to be first source when creds available; if not, first
-    # source may still work for chain/spot (yahooquery) but 5-min bars require Schwab.
-    schwab = next((s for s in sources if s.__class__.__name__ == 'SchwabSource'), sources[0])
-
-    def fetch_bars(ticker: str):
-        return fetch_intraday_bars_5m(schwab, ticker)
-
-    def fetch_gex_context(ticker: str):
+def make_gex_fetcher(mode, uw_client, sources):
+    """Return fetch_gex_context(ticker) -> GexContext.
+    mode 'uw': UW-native per-strike -> build_context_uw, chain-derived fallback.
+    mode 'chain': chain-derived build_context only."""
+    def _chain(ticker):
         chain = fetch_with_fallback(sources, 'fetch_option_chain', ticker)
         try:
             spot = fetch_with_fallback(sources, 'fetch_spot', ticker)
         except Exception:
             spot = chain[0].spot_price if chain else 0.0
         return build_context(ticker=ticker, chain=chain, spot=spot, max_dte=7)
+
+    def _uw(ticker):
+        try:
+            per_strike = uw_client.gex_per_strike_native(ticker)
+            spot = fetch_with_fallback(sources, 'fetch_spot', ticker)
+            return build_context_uw(ticker=ticker, spot=spot, per_strike=per_strike)
+        except Exception as exc:
+            logger.warning("UW GEX failed for %s (%s); falling back to chain", ticker, exc)
+            return _chain(ticker)
+
+    return _uw if mode == 'uw' else _chain
+
+
+def build_fetchers(gex_mode='uw'):
+    """Return (fetch_bars, fetch_gex_context, fetch_chain) closures."""
+    from data.sources.factory import default_sources
+    from data.sources.intraday_bars import fetch_intraday_bars_5m
+
+    sources = default_sources()
+    # Schwab is expected to be first source when creds available; if not, first
+    # source may still work for chain/spot (yahooquery) but 5-min bars require Schwab.
+    schwab = next((s for s in sources if s.__class__.__name__ == 'SchwabSource'), sources[0])
+
+    uw_client = None
+    if gex_mode == 'uw':
+        from data.sources.unusual_whales import UnusualWhalesClient
+        try:
+            uw_client = UnusualWhalesClient(cache_ttl_seconds=30 * 86400)
+        except Exception as exc:
+            logger.warning("UW client init failed (%s); using chain GEX", exc)
+            gex_mode = 'chain'
+
+    fetch_gex_context = make_gex_fetcher(gex_mode, uw_client, sources)
+
+    def fetch_bars(ticker: str):
+        return fetch_intraday_bars_5m(schwab, ticker)
 
     def fetch_chain(ticker: str):
         return fetch_with_fallback(sources, 'fetch_option_chain', ticker)
@@ -113,10 +145,12 @@ def main(argv=None) -> int:
     p.add_argument('--output', default=DEFAULT_OUTPUT)
     p.add_argument('--high-only', action='store_true',
                    help='Print only HIGH_MR signals to stdout (full report always written)')
+    p.add_argument('--gex', choices=['uw', 'chain'], default='uw',
+                   help='GEX source: uw (native, chain fallback) or chain')
     args = p.parse_args(argv)
 
     tickers = load_universe(args.universe)
-    fetch_bars, fetch_ctx, fetch_chain = build_fetchers()
+    fetch_bars, fetch_ctx, fetch_chain = build_fetchers(gex_mode=args.gex)
     return run_scan(
         tickers=tickers,
         fetch_bars=fetch_bars,
