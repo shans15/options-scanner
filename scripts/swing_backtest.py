@@ -327,10 +327,10 @@ def _build_universe(universe_arg: Optional[str], days: int) -> list[dict]:
     rows = []
     for ticker in tickers:
         try:
-            history = fetch_with_fallback(sources, 'fetch_history', ticker, period='1y')
+            history = fetch_with_fallback(sources, 'fetch_price_history_ohlcv', ticker, 365)
             if history is None or len(history) < 220:
                 continue
-        except DataFetchError:
+        except (DataFetchError, Exception):
             continue
 
         # Build setup rows from rolling windows over the last `days` bars
