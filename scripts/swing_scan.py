@@ -29,6 +29,8 @@ from domain.technical_signals import detect_setups, _atr14
 from engine.pop_models import blend_pop, pop_delta, pop_black_scholes, pop_historical, pop_garch_mc
 from domain.swing import regime as R, fit as F, expectancy as E, sizing as S, hold as H
 from domain.swing.types import SwingCandidate
+from data.adapters import to_contract
+from domain.strategy import LongCall, LongPut
 
 log = logging.getLogger(__name__)
 
@@ -140,9 +142,42 @@ def evaluate_ticker(
         return None
 
     # Step 8: PoP and expectancy
-    # blend_pop takes (p_delta, p_bs, p_hist, p_garch) — we call with a scalar proxy
-    # when no chain is present, fall back to 0.5 for all components and let monkeypatching work.
-    pop_val = blend_pop(0.5, 0.5, 0.5, 0.5)  # baseline; tests monkeypatch blend_pop directly
+    # Pick strategy and option type from direction.
+    if direction == 'bullish':
+        strat = LongCall()
+        opt_type = 'call'
+    else:
+        strat = LongPut()
+        opt_type = 'put'
+
+    # Attempt real per-contract PoP when a chain is present.
+    pop_val: Optional[float] = None
+    if chain:
+        plan = H.hold_plan(regime)
+        dte_lo, dte_hi = plan['dte']
+        today_date = history.index[-1].date()
+
+        # Select ATM contract: filter by option type and DTE window, pick strike closest to spot.
+        candidates = [c for c in chain if c.option_type == opt_type and dte_lo <= c.dte <= dte_hi]
+        if not candidates:
+            # Relax DTE: any contract of this option type.
+            candidates = [c for c in chain if c.option_type == opt_type]
+
+        if candidates:
+            pick = min(candidates, key=lambda c: abs(c.strike - spot))
+            contract = to_contract(pick, spot, r=0.053, today=today_date)
+            if contract is not None:
+                log_returns = np.log(history['close'] / history['close'].shift(1)).dropna()
+                pop_val = blend_pop(
+                    pop_delta(contract, strat),
+                    pop_black_scholes(contract, strat, 0.053),
+                    pop_historical(contract, strat, log_returns),
+                    pop_garch_mc(contract, strat, log_returns, n_paths=1000),
+                )
+
+    # Proxy fallback when chain is empty or no valid ATM contract could be built.
+    if pop_val is None:
+        pop_val = blend_pop(0.5, 0.5, 0.5, 0.5)
 
     exp_val = E.expectancy(pop_val, spot, target, stop)
     if exp_val <= 0:
