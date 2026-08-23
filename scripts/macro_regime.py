@@ -15,10 +15,8 @@ import logging
 import sys
 from pathlib import Path
 
-import pandas as pd
-
-from data.sources.fred_source import FredSource, FredError
-from data.sources.multpl_source import fetch_cape, fetch_price_to_sales, MultplError
+from data.sources.fred_source import FredSource
+from data.sources.multpl_source import fetch_cape, fetch_price_to_sales
 from domain.macro import regime as R
 from domain.macro.indicators import INDICATORS
 
@@ -92,6 +90,12 @@ def assess_indicator(spec: dict, fred, cape_series, ps_series) -> dict:
             return unavailable
 
         if series is None or len(series) == 0:
+            return unavailable
+
+        # Drop trailing (or any) NaNs from every source path in one place.
+        # Prevents bare NaN in latest.json and spurious RISK_ON from level_pct.
+        series = series.dropna()
+        if len(series) == 0:
             return unavailable
 
         latest_value = float(series.iloc[-1])
