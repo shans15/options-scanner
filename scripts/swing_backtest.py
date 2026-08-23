@@ -278,8 +278,12 @@ def _build_loader_from_sources(days: int):
             history = fetch_with_fallback(sources, 'fetch_price_history_ohlcv', ticker, 365)
             if history is None or history.empty:
                 return pd.DataFrame()
-            # Return bars AFTER as_of_date (the forward bars for hold simulation)
+            # Return bars AFTER as_of_date (the forward bars for hold simulation).
+            # Match the cutoff tz to the index (Schwab returns tz-aware UTC;
+            # yahoo/stooq are tz-naive) so the comparison never raises.
             cutoff = pd.Timestamp(as_of_date)
+            if getattr(history.index, "tz", None) is not None:
+                cutoff = cutoff.tz_localize(history.index.tz)
             forward = history[history.index > cutoff].copy()
             return forward
         except Exception as exc:
