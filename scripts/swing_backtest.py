@@ -139,6 +139,7 @@ def run_swing_backtest(
     conflicting_results: list[dict] = []
     raw: list[dict] = []
     skipped = 0
+    skipped_neutral = 0
 
     for row in rows:
         ticker = row["ticker"]
@@ -149,6 +150,13 @@ def run_swing_backtest(
         direction = row["direction"]
         regime = row["regime"]
         setup_name = row["setup_name"]
+
+        # NEUTRAL is not a tradeable regime — skip entirely so it doesn't pollute
+        # cohort B (conflicting).  Only MOMENTUM and REVERSION rows enter the A/B.
+        if regime == "NEUTRAL":
+            skipped_neutral += 1
+            log.debug("Skipping NEUTRAL-regime row: %s @ %s", ticker, as_of)
+            continue
 
         fits = F.setup_fits_regime(setup_name, regime)
 
@@ -169,7 +177,7 @@ def run_swing_backtest(
         hold_days_range = plan.get("hold_days", (5, 20))
         hold_max_days = hold_days_range[1]  # use the upper bound
         if hold_max_days <= 0:
-            hold_max_days = 20  # NEUTRAL fallback
+            hold_max_days = 20
 
         sim = simulate_hold(entry, target, stop, hold_max_days, forward_bars, direction)
         trade_record = {
@@ -196,18 +204,20 @@ def run_swing_backtest(
     all_stats = _aggregate_group(matched_results + conflicting_results)
 
     # Print A/B verdict
-    _print_ab_report(matched_stats, conflicting_stats, all_stats, skipped)
+    _print_ab_report(matched_stats, conflicting_stats, all_stats, skipped, skipped_neutral)
 
     return {
         "matched": matched_stats,
         "conflicting": conflicting_stats,
         "all": all_stats,
         "skipped": skipped,
+        "skipped_neutral": skipped_neutral,
         "raw": raw,
     }
 
 
-def _print_ab_report(matched: dict, conflicting: dict, all_stats: dict, skipped: int) -> None:
+def _print_ab_report(matched: dict, conflicting: dict, all_stats: dict, skipped: int,
+                     skipped_neutral: int = 0) -> None:
     """Print the A/B regime-matched vs conflicting report with honest caveats."""
     print("\n" + "=" * 60)
     print("SwingEdge Backtest: Regime-Matched vs Regime-Conflicting A/B")
@@ -234,6 +244,7 @@ def _print_ab_report(matched: dict, conflicting: dict, all_stats: dict, skipped:
         print(f"  ALL trades: n={n_all}  win_rate={all_stats['win_rate']:.1%}"
               f"  mean_R={all_stats['mean_r']:.3f}")
     print(f"  Skipped (no forward bars / loader error): {skipped}")
+    print(f"  Skipped (NEUTRAL regime — not included in A/B): {skipped_neutral}")
 
     # Verdict
     if matched["n"] > 0 and conflicting["n"] > 0:

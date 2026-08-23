@@ -13,10 +13,15 @@ def target_level(entry: float, direction: str, regime: str, atr14: float,
         if wall is not None and ((bullish and wall > entry) or (not bullish and wall < entry)):
             return wall
         return mm
-    # REVERSION
-    if mean_ref is not None:
-        return mean_ref
-    return entry + 1.5 * atr14 if bullish else entry - 1.5 * atr14
+    elif regime == "REVERSION":
+        if mean_ref is not None:
+            return mean_ref
+        return entry + 1.5 * atr14 if bullish else entry - 1.5 * atr14
+    else:
+        # Non-tradeable regimes (e.g. NEUTRAL) should not normally reach here —
+        # _build_universe and run_swing_backtest skip NEUTRAL rows upstream.
+        # Fall back to a conservative REVERSION-style 1.5*ATR target as a safety net.
+        return entry + 1.5 * atr14 if bullish else entry - 1.5 * atr14
 
 
 def rr(entry: float, target: float, stop: float) -> float:
