@@ -275,7 +275,7 @@ def _build_loader_from_sources(days: int):
     def loader(ticker: str, as_of_date: str) -> pd.DataFrame:
         """Fetch daily bars from as_of_date forward (up to `days` bars)."""
         try:
-            history = fetch_with_fallback(sources, 'fetch_history', ticker, period='1y')
+            history = fetch_with_fallback(sources, 'fetch_price_history_ohlcv', ticker, 365)
             if history is None or history.empty:
                 return pd.DataFrame()
             # Return bars AFTER as_of_date (the forward bars for hold simulation)
