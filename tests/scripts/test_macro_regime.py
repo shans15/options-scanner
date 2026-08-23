@@ -1,0 +1,44 @@
+import pandas as pd
+from scripts.macro_regime import build_regime
+
+
+class _FakeFred:
+    def __init__(self, data, fail=()):
+        self._data = data; self._fail = set(fail)
+    def series(self, sid, limit=None):
+        if sid in self._fail:
+            raise RuntimeError("boom")
+        return self._data[sid]
+
+
+def _rising(n=12, base=2.0): return pd.Series([base + i*0.05 for i in range(n)])
+def _falling(n=12, base=5.0): return pd.Series([base - i*0.05 for i in range(n)])
+
+
+def test_build_regime_assembles_families():
+    fred = _FakeFred({
+        "GDP": _rising(), "UNRATE": _falling(), "ICSA": _falling(),
+        "DRCCLACBS": _rising(), "DRBLACBS": _rising(),
+        "BAMLH0A0HYM2": pd.Series([2.0]*11 + [8.0]),   # latest high -> wide -> risk-off
+        "WILL5000INDFC": pd.Series([100, 110, 120]), "GDP_LEVEL": pd.Series([90, 95, 100]),
+    })
+    cape = pd.Series([20]*11 + [40])   # latest high -> expensive
+    ps = pd.Series([1.0]*11 + [3.0])
+    r = build_regime(fred=fred, cape_series=cape, ps_series=ps)
+    assert "valuation_score" in r and "cycle_score" in r
+    assert r["combine"]["posture"] in (
+        "Risk-On", "Risk-On but fragile", "Neutral", "Neutral-Cautious", "Cautious", "Defensive")
+    assert any(row["key"] == "cape" and row["available"] for row in r["indicators"])
+
+
+def test_failed_indicator_marked_unavailable_not_crash():
+    fred = _FakeFred({"GDP": _rising(), "UNRATE": _falling(), "ICSA": _falling(),
+                      "DRCCLACBS": _rising(), "DRBLACBS": _rising(),
+                      "BAMLH0A0HYM2": pd.Series([2.0, 2.1]),
+                      "WILL5000INDFC": pd.Series([100, 110]), },
+                     fail=("DRCCLACBS",))
+    r = build_regime(fred=fred, cape_series=None, ps_series=None)  # multpl down too
+    unavailable = [row for row in r["indicators"] if not row["available"]]
+    assert any(row["key"] == "cc_delinq" for row in unavailable)
+    assert any(row["key"] == "cape" for row in unavailable)
+    assert r["unavailable_count"] >= 2   # card still built
