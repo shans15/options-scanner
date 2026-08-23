@@ -1,4 +1,6 @@
 import pandas as pd
+from unittest.mock import patch
+from data.sources.multpl_source import MultplError
 from scripts.macro_regime import build_regime
 
 
@@ -20,7 +22,7 @@ def test_build_regime_assembles_families():
         "GDP": _rising(), "UNRATE": _falling(), "ICSA": _falling(),
         "DRCCLACBS": _rising(), "DRBLACBS": _rising(),
         "BAMLH0A0HYM2": pd.Series([2.0]*11 + [8.0]),   # latest high -> wide -> risk-off
-        "WILL5000INDFC": pd.Series([100, 110, 120]), "GDP_LEVEL": pd.Series([90, 95, 100]),
+        "NCBEILQ027S": pd.Series([100, 110, 120]), "GDP_LEVEL": pd.Series([90, 95, 100]),
     })
     cape = pd.Series([20]*11 + [40])   # latest high -> expensive
     ps = pd.Series([1.0]*11 + [3.0])
@@ -35,9 +37,14 @@ def test_failed_indicator_marked_unavailable_not_crash():
     fred = _FakeFred({"GDP": _rising(), "UNRATE": _falling(), "ICSA": _falling(),
                       "DRCCLACBS": _rising(), "DRBLACBS": _rising(),
                       "BAMLH0A0HYM2": pd.Series([2.0, 2.1]),
-                      "WILL5000INDFC": pd.Series([100, 110]), },
+                      "NCBEILQ027S": pd.Series([100, 110]), },
                      fail=("DRCCLACBS",))
-    r = build_regime(fred=fred, cape_series=None, ps_series=None)  # multpl down too
+    # Patch multpl fetchers to simulate network/scrape failure (multpl down).
+    # Without this, build_regime makes live network calls when cape_series=None.
+    _raise = MultplError("down")
+    with patch("scripts.macro_regime.fetch_cape", side_effect=_raise), \
+         patch("scripts.macro_regime.fetch_price_to_sales", side_effect=_raise):
+        r = build_regime(fred=fred, cape_series=None, ps_series=None)
     unavailable = [row for row in r["indicators"] if not row["available"]]
     assert any(row["key"] == "cc_delinq" for row in unavailable)
     assert any(row["key"] == "cape" for row in unavailable)
@@ -54,7 +61,7 @@ def test_trailing_nan_in_level_pct_no_nan_value():
         "GDP": _rising(), "UNRATE": _falling(), "ICSA": _falling(),
         "DRCCLACBS": _rising(), "DRBLACBS": _rising(),
         "BAMLH0A0HYM2": nan_spread,
-        "WILL5000INDFC": pd.Series([100, 110, 120]),
+        "NCBEILQ027S": pd.Series([100, 110, 120]),
     })
     r = build_regime(fred=fred, cape_series=pd.Series([20.0]*12),
                      ps_series=pd.Series([1.5]*12))

@@ -35,3 +35,22 @@ def test_fetch_cape_via_session():
 def test_fetch_raises_on_empty():
     with pytest.raises(MultplError):
         fetch_cape(session=_S("<html>nothing</html>"))
+
+
+_HTML_ENTITY = """
+<table id="datatable"><tbody>
+<tr class="odd"> <td>Aug 21, 2026</td> <td> &#x2002; 41.96 </td> </tr>
+<tr class="even"> <td>Jul 1, 2026</td> <td>&nbsp;39.50</td> </tr>
+<tr> <td>Jun 1, 2026</td><td>1,234.5</td></tr>
+</tbody></table>
+"""
+
+
+def test_parse_multpl_skips_html_entities_before_value():
+    """Value cell with leading HTML entities (&#x2002;, &nbsp;) must parse correctly."""
+    s = parse_multpl_table(_HTML_ENTITY)
+    assert len(s) == 3
+    assert str(s.index[-1].date()) == "2026-08-21"    # latest row (ascending sort)
+    assert s.iloc[-1] == pytest.approx(41.96)          # &#x2002; entity stripped
+    assert s.iloc[1] == pytest.approx(39.50)           # &nbsp; entity stripped
+    assert s.iloc[0] == pytest.approx(1234.5)          # plain cell still works

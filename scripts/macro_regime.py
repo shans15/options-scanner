@@ -52,17 +52,21 @@ def assess_indicator(spec: dict, fred, cape_series, ps_series) -> dict:
 
         # ── Resolve series ────────────────────────────────────────────────────
         if source == "derived:buffett":
-            wilshire = fred.series("WILL5000INDFC")
+            # NCBEILQ027S: Fed Z.1 "Nonfinancial Corporate Business; Corporate
+            # Equities; Liability, Level" — quarterly market-cap proxy.
+            # Units: millions of USD.  GDP is billions of USD (SAAR).
+            # Divide numerator by 1000 so the ratio is ~2.1 (≈210% of GDP).
+            mktcap = fred.series("NCBEILQ027S")
             gdp_raw = fred.series("GDP")
-            if wilshire is None or len(wilshire) == 0:
+            if mktcap is None or len(mktcap) == 0:
                 return unavailable
             if gdp_raw is None or len(gdp_raw) == 0:
                 return unavailable
-            # Reindex Wilshire onto GDP index with forward-fill, then divide
-            gdp_reindexed = gdp_raw.reindex(wilshire.index, method="ffill")
+            # Reindex mktcap onto GDP index with forward-fill, then divide
+            gdp_reindexed = gdp_raw.reindex(mktcap.index, method="ffill")
             if gdp_reindexed.isna().all():
                 return unavailable
-            series = wilshire / gdp_reindexed
+            series = (mktcap / 1000.0) / gdp_reindexed
             # Drop NaN positions
             series = series.dropna()
             if len(series) == 0:

@@ -5,7 +5,7 @@ import pandas as pd
 _CAPE_URL = "https://www.multpl.com/shiller-pe/table/by-month"
 _PS_URL = "https://www.multpl.com/s-p-500-price-to-sales/table/by-quarter"
 _ROW = re.compile(
-    r"<td[^>]*>\s*([A-Za-z]{3,9}\s+\d{1,2},\s*\d{4})\s*</td>\s*<td[^>]*>\s*([-\d.,]+)",
+    r"<td[^>]*>\s*([A-Za-z]{3,9}\s+\d{1,2},\s*\d{4})\s*</td>\s*<td[^>]*>(?:&#?\w+;|[\s ])*([-\d.,]+)",
     re.I)
 
 
