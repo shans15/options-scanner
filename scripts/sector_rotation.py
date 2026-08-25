@@ -18,6 +18,7 @@ import argparse
 import json
 import logging
 import sys
+import types
 from pathlib import Path
 
 try:
@@ -83,7 +84,13 @@ def _default_history_fn():
 # ---------------------------------------------------------------------------
 
 def _gex_tag(gex_fn, ticker: str) -> dict | None:
-    """Call gex_fn(ticker) -> GexContext or None; distil into a small dict."""
+    """Call gex_fn(ticker) -> GexContext (or SimpleNamespace wrapper) or None; distil into a small dict.
+
+    When the gex_fn is the default chain-based one it returns a SimpleNamespace
+    that wraps GexContext fields and adds ``atm_iv`` / ``atm_dte`` extracted from
+    the raw chain.  Custom / injected gex_fns may return a plain GexContext; both
+    are handled.
+    """
     try:
         ctx = gex_fn(ticker)
     except Exception as exc:
@@ -96,7 +103,7 @@ def _gex_tag(gex_fn, ticker: str) -> dict | None:
         flip = ctx.gamma_flip_level
         nearest_supply = ctx.supply_zones[0].strike if ctx.supply_zones else None
         nearest_demand = ctx.demand_zones[0].strike if ctx.demand_zones else None
-        return {
+        tag = {
             "regime": regime,
             "total_gex_dollars": ctx.total_gex_dollars,
             "gamma_flip_level": flip,
@@ -104,13 +111,47 @@ def _gex_tag(gex_fn, ticker: str) -> dict | None:
             "nearest_demand": nearest_demand,
             "spot": ctx.spot,
         }
+        # Carry atm_iv / atm_dte if the gex_fn attached them (chain-based path).
+        atm_iv = getattr(ctx, "atm_iv", None)
+        atm_dte = getattr(ctx, "atm_dte", None)
+        if atm_iv is not None:
+            tag["atm_iv"] = atm_iv
+        if atm_dte is not None:
+            tag["atm_dte"] = atm_dte
+        return tag
     except Exception as exc:
         log.debug("gex_tag parse failed for %s: %s", ticker, exc)
         return None
 
 
+def _pick_atm_iv(chain, spot: float):
+    """Return (atm_iv, dte) for the near-ATM contract in the chain.
+
+    Preference: a contract with DTE roughly in the 20-40 range (not 0DTE);
+    fallback: the nearest-ATM contract regardless of DTE.
+    Contracts with IV None / <=0 are skipped.
+
+    Returns (None, None) when no valid contract is found.
+    """
+    valid = [c for c in chain if c.implied_volatility and c.implied_volatility > 0]
+    if not valid:
+        return None, None
+
+    preferred = [c for c in valid if 20 <= c.dte <= 40]
+    pool = preferred if preferred else valid
+
+    best = min(pool, key=lambda c: abs(c.strike - spot))
+    return best.implied_volatility, best.dte
+
+
 def _default_gex_fn(sources):
-    """Return a callable that fetches chain+spot and builds GexContext."""
+    """Return a callable that fetches chain+spot and builds GexContext.
+
+    The returned callable yields a ``types.SimpleNamespace`` that exposes all
+    ``GexContext`` fields **plus** ``atm_iv`` and ``atm_dte`` derived from the
+    near-ATM contract in the raw chain.  ``_gex_tag`` reads those extra fields
+    so that the affordability filter receives a real IV instead of None.
+    """
 
     def fn(ticker: str):
         try:
@@ -130,37 +171,31 @@ def _default_gex_fn(sources):
         if not chain:
             return None
 
+        # Extract ATM IV before building GexContext (chain is available here).
+        atm_iv, atm_dte = _pick_atm_iv(chain, spot)
+
         try:
-            return build_context(ticker=ticker, chain=chain, spot=spot, max_dte=35)
+            ctx = build_context(ticker=ticker, chain=chain, spot=spot, max_dte=35)
         except Exception as exc:
             log.debug("build_context failed for %s: %s", ticker, exc)
             return None
 
+        # Wrap GexContext in a SimpleNamespace so we can attach atm_iv/atm_dte
+        # without mutating the frozen dataclass.
+        wrapper = types.SimpleNamespace(
+            ticker=ctx.ticker,
+            spot=ctx.spot,
+            total_gex_dollars=ctx.total_gex_dollars,
+            gamma_flip_level=ctx.gamma_flip_level,
+            supply_zones=ctx.supply_zones,
+            demand_zones=ctx.demand_zones,
+            chain_size=ctx.chain_size,
+            atm_iv=atm_iv,
+            atm_dte=atm_dte,
+        )
+        return wrapper
+
     return fn
-
-
-# ---------------------------------------------------------------------------
-# ATM IV extraction
-# ---------------------------------------------------------------------------
-
-def _atm_iv_from_chain_via_gex(gex_result: dict | None) -> float | None:
-    """We don't have direct chain access here; IV comes from the GEX spot context.
-
-    Since the brief says to use ATM IV from the chain / gex context, and GexContext
-    doesn't carry an explicit IV field, we approximate using the nearest supply/demand
-    zone distance as a vol proxy.  However the brief explicitly says:
-        "affordability is computed ONLY after a successful GEX fetch"
-    and the gex_fn returns None when unavailable — so when gex_tag is None we skip.
-    When gex_tag is available we use a reasonable ATM-IV estimate.
-
-    For the ATM IV we look for the raw gex fn's chain in the calling scope;
-    since we only have the GexContext summary dict here we cannot recover the
-    original chain IV directly.  We store atm_iv on the tag dict when we have it.
-    """
-    # atm_iv is stored on the tag by _build_gex_tag_with_iv when available
-    if gex_result is None:
-        return None
-    return gex_result.get("atm_iv")
 
 
 # ---------------------------------------------------------------------------
@@ -294,13 +329,14 @@ def _drill_candidates(
 
         spot = gtag["spot"] if gtag is not None else None
         atm_iv = gtag.get("atm_iv") if gtag is not None else None
+        atm_dte = gtag.get("atm_dte", 25) if gtag is not None else 25
 
         # When GEX not available: candidate is excluded (cannot price it)
         if gtag is None:
             # mark as N/A — excluded per controller ruling
             continue
 
-        cost = approx_atm_option_cost(spot, atm_iv, dte=25)
+        cost = approx_atm_option_cost(spot, atm_iv, dte=atm_dte)
         affordable = is_affordable(cost, max_risk)
         if not affordable:
             continue
