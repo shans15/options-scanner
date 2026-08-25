@@ -29,8 +29,8 @@ except ImportError:
 
 import pandas as pd
 
-from domain.sector.constituents import SECTORS, BENCHMARK, etf_tickers, all_drill_tickers, sector_for
-from domain.sector.metrics import HORIZONS, pct_changes, volume_change, relative_strength, pct_change_over
+from domain.sector.constituents import SECTORS, BENCHMARK
+from domain.sector.metrics import pct_changes, volume_change, relative_strength
 from domain.sector.rrg import rs_ratio, rs_momentum, quadrant, rotation_score
 from domain.sector.rank import rank_sectors, pick_long_sectors, pick_short_sectors, correlation_flag
 from domain.sector.filters import approx_atm_option_cost, is_affordable, cap_candidates
@@ -129,19 +129,29 @@ def _pick_atm_iv(chain, spot: float):
 
     Preference: a contract with DTE roughly in the 20-40 range (not 0DTE);
     fallback: the nearest-ATM contract regardless of DTE.
-    Contracts with IV None / <=0 are skipped.
+    Contracts with IV None / <=0, or missing strike, are skipped.
+    Uses getattr() so a contract missing any attribute is safely skipped
+    rather than raising AttributeError.
 
     Returns (None, None) when no valid contract is found.
     """
-    valid = [c for c in chain if c.implied_volatility and c.implied_volatility > 0]
+    valid = []
+    for c in chain:
+        iv = getattr(c, "implied_volatility", None)
+        strike = getattr(c, "strike", None)
+        if iv is None or iv <= 0 or strike is None:
+            continue
+        valid.append(c)
+
     if not valid:
         return None, None
 
-    preferred = [c for c in valid if 20 <= c.dte <= 40]
+    # Prefer contracts in the 20-40 DTE window; treat missing dte as out-of-window.
+    preferred = [c for c in valid if 20 <= (getattr(c, "dte", None) or -1) <= 40]
     pool = preferred if preferred else valid
 
-    best = min(pool, key=lambda c: abs(c.strike - spot))
-    return best.implied_volatility, best.dte
+    best = min(pool, key=lambda c: abs(getattr(c, "strike", 0) - spot))
+    return getattr(best, "implied_volatility", None), getattr(best, "dte", None)
 
 
 def _default_gex_fn(sources):
@@ -377,11 +387,24 @@ def build_rotation(
     Returns a dict with:
         sectors, ranked, longs, shorts, correlation_flag, params.
     """
-    history_fn = history_fn or _default_history_fn()
+    # Construct default_sources() at most once even when both defaults are needed.
+    if history_fn is None or gex_fn is None:
+        _sources = default_sources()
+    else:
+        _sources = None
+
+    if history_fn is None:
+        sources = _sources
+
+        def history_fn(ticker: str, lookback_days: int) -> pd.DataFrame:
+            try:
+                return _ohlcv(sources, ticker, lookback_days)
+            except Exception as exc:
+                log.debug("history fetch failed for %s: %s", ticker, exc)
+                return pd.DataFrame(columns=["close", "volume"])
 
     if gex_fn is None:
-        sources = default_sources()
-        gex_fn = _default_gex_fn(sources)
+        gex_fn = _default_gex_fn(_sources)
 
     earnings_fn = earnings_fn or has_earnings_within
 
@@ -479,6 +502,7 @@ def _render_sector_table(panel: list[dict], ranked: list[str]) -> None:
             f"{_fmt_pct(pc.get('1M')):>7}  {_fmt_pct(pc.get('3M')):>7}  "
             f"{_fmt_float(row.get('rs_ratio')):>9}  "
             f"{_fmt_float(row.get('rs_momentum')):>7}  "
+            # volume_change returns a ratio (e.g. 0.05 = +5%); multiply by 100 for percent display.
             f"{_fmt_pct(row.get('volume_change') * 100 if row.get('volume_change') is not None else None):>7}"
         )
 

@@ -37,7 +37,7 @@ def test_build_sector_panel_has_rows_and_quadrants():
 
 def test_build_rotation_returns_long_and_short_sides():
     hist = _history_fn({"SPY": _flat(), "XLK": _rising()}, _flat())
-    # no GEX / no earnings -> candidates still listed, GEX tag None, not crash
+    # no GEX / no earnings -> gex_fn returns None, candidates are EXCLUDED per design; sectors panel is present
     r = build_rotation(history_fn=hist, gex_fn=lambda t: None,
                        earnings_fn=lambda t, d: False,
                        swing_capital=100000.0, max_risk=100000.0)
