@@ -105,6 +105,28 @@ def _session_close(schwab, ticker: str, session_date, cache: dict):
     return cache[key]
 
 
+# Index roots carry no share volume; the momentum lens uses SPY volume as a proxy.
+_INDEX_ROOTS = {"$SPX", "$NDX", "$RUT", "$VIX"}
+
+
+def _session_ohlcv(schwab, ticker: str, session_date, cache: dict):
+    """Full OHLCV 5m bars for *ticker* on *session_date* (DatetimeIndex), or None.
+
+    Separate from _session_close (which is close-only and has other consumers).
+    """
+    key = ("ohlcv", ticker, session_date)
+    if key not in cache:
+        df = fetch_intraday_history_5m_with_fallback(schwab, ticker, days=90)
+        if df is None or len(df) == 0:
+            cache[key] = None
+        else:
+            idx = df.index
+            dates = idx.tz_convert(None).normalize() if idx.tz is not None else idx.normalize()
+            sub = df[dates == pd.Timestamp(session_date)]
+            cache[key] = sub if len(sub) else None
+    return cache[key]
+
+
 def _is_real_time(ts: str) -> bool:
     """Return True if *ts* is a real intraday execution time (not a date-rounded stub).
 
@@ -333,6 +355,7 @@ def main() -> int:
         )
         from domain.mr.vwap import vwap_factor
         from domain.mr.rsi import rsi_factor
+        from domain.trades.momentum import momentum_read
 
         _empty_bars = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
         disc = {str(f.day): f for f in evaluate(window)}
@@ -380,6 +403,34 @@ def main() -> int:
                 M = mr_lite(vf, rf, rt.structure, vwap_ok)["score"]
             advis = blend(E, M)
 
+            # ── momentum lens (intraday only; SPY volume proxy for index) ──
+            momentum = None
+            if has_intraday_entry:
+                ohlcv = _session_ohlcv(schwab, price_ticker, rt.exit_date, intraday_cache)
+                if ohlcv is not None:
+                    upto_o = ohlcv[ohlcv.index <= pd.Timestamp(rt.entry_time)]
+                    if len(upto_o) >= 21:
+                        vol_source = "native"
+                        m_bars = upto_o
+                        if price_ticker in _INDEX_ROOTS or float(upto_o["volume"].sum()) <= 0.0:
+                            spy = _session_ohlcv(schwab, "SPY", rt.exit_date, intraday_cache)
+                            if spy is not None:
+                                aligned = spy.reindex(upto_o.index, method="nearest")["volume"]
+                                m_bars = upto_o.copy()
+                                m_bars["volume"] = aligned.values
+                                vol_source = "SPY_proxy"
+                            else:
+                                vol_source = "none"
+                        mr = momentum_read(m_bars, float(upto_o["close"].iloc[-1]),
+                                           rt.structure, volume_source=vol_source)
+                        if mr is not None:
+                            momentum = {"label": mr.label, "score": mr.score,
+                                        "direction": mr.direction, "location": mr.location,
+                                        "volume_state": mr.volume_state,
+                                        "volume_source": mr.volume_source,
+                                        "with_trade": mr.with_trade,
+                                        "atr_dist": mr.atr_dist, "vwap_z": mr.vwap_z}
+
             # ── grades ──
             if path is not None:
                 cf = analyze(rt, is_long_call=is_long_call, underlying_path=path)
@@ -405,6 +456,7 @@ def main() -> int:
                             "letter": "n/a" if proc is None else letter(proc)},
                 "outcome": {"score": out, "letter": letter(out)},
                 "flags": {"revenge": revenge, "added_to_loser": rt.added_to_loser},
+                "momentum": momentum,
             })
 
     if args.json:
@@ -423,10 +475,33 @@ def main() -> int:
 
     if args.score:
         from domain.trades.report import render_report
+
+        # ── momentum label vs outcome + filtered account model ──
+        def _mom_agg(items):
+            n = len(items)
+            if not n:
+                return None
+            w = sum(1 for t in items if t["pnl"] > 0)
+            return {"n": n, "win": round(w / n, 3), "net": round(sum(t["pnl"] for t in items), 2)}
+
+        mom = [t for t in scored if t.get("momentum")]
+        by_label: dict = {}
+        for t in mom:
+            by_label.setdefault(t["momentum"]["label"], []).append(t)
+        mom_summary = {lbl: _mom_agg(v) for lbl, v in by_label.items()}
+        keep = [t for t in mom if t["momentum"]["label"] in ("GO_WITH_TREND", "OK_PULLBACK")]
+        print("\nMOMENTUM LABEL vs OUTCOME")
+        for lbl, a in sorted(mom_summary.items()):
+            print(f"  {lbl:<16} n={a['n']:<4} win={a['win']*100:4.0f}%  net=${a['net']:>8.0f}")
+        k = _mom_agg(keep)
+        if k:
+            print(f"\n  FILTER (GO_WITH_TREND/OK_PULLBACK only): "
+                  f"n={k['n']} win={k['win']*100:.0f}% net=${k['net']:.0f}")
+
         sjson = Path("output/trades/scored_90d.json")
         sjson.parent.mkdir(parents=True, exist_ok=True)
-        sjson.write_text(json.dumps({"summary": asdict(s), "scored": scored},
-                                    indent=2, default=str))
+        sjson.write_text(json.dumps({"summary": asdict(s), "scored": scored,
+                                     "momentum_summary": mom_summary}, indent=2, default=str))
         Path("output/trades/report_90d.md").write_text(
             render_report(asdict(s), scored, n_deep=15))
         print(f"\nscored -> {sjson} ({len(scored)} trades)")
