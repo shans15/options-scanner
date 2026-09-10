@@ -36,6 +36,14 @@ def test_backdrop_neutral_mixed():
     assert out["regime"] == "NEUTRAL"
 
 
+def test_daily_posture_tolerates_non_datetime_index():
+    # Some fallback feeds return a positional index; must not raise.
+    spx = pd.Series([100 + i for i in range(60)])   # RangeIndex, not datetime
+    out = daily_posture(spx, date(2026, 7, 10))
+    assert out["trend"] == "UP"
+    assert out["resolution"] == "daily"
+
+
 def test_daily_posture_insufficient_data():
     spx = _series([100, 101, 102])
     out = daily_posture(spx, date(2026, 6, 3))

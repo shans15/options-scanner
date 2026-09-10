@@ -12,8 +12,13 @@ import pandas as pd
 
 
 def _closes_through(series: pd.Series, as_of: date) -> pd.Series:
-    ts = pd.Timestamp(as_of) + pd.Timedelta(days=1)
-    return series[series.index < ts].dropna()
+    # Only date-slice when the index is genuinely datetime. Some fallback feeds
+    # return a positional (Range) index; there we can't align to the trade date,
+    # so we use the full series (best-effort) rather than raise.
+    if isinstance(series.index, pd.DatetimeIndex):
+        ts = pd.Timestamp(as_of) + pd.Timedelta(days=1)
+        return series[series.index < ts].dropna()
+    return series.dropna()
 
 
 def _sma(series: pd.Series, n: int) -> float:
