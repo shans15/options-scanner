@@ -46,7 +46,7 @@ _PRICE_TICKER = {"SPX": "$SPX", "SPXW": "$SPX", "NDX": "$NDX", "NDXP": "$NDX",
 def _underlying_close(sources, underlying: str):
     """Return a close Series with a tz-naive DatetimeIndex, or None on failure."""
     try:
-        df = fetch_with_fallback(sources, "fetch_price_history_ohlcv", underlying, 40)
+        df = fetch_with_fallback(sources, "fetch_price_history_ohlcv", underlying, 120)
         col = "close" if "close" in df.columns else df.columns[-1]
         s = df[col]
         # Normalise index to tz-naive DatetimeIndex so date-string slicing works.
@@ -92,7 +92,7 @@ def _session_close(schwab, ticker: str, session_date, cache: dict):
     """
     key = (ticker, session_date)
     if key not in cache:
-        df = fetch_intraday_history_5m_with_fallback(schwab, ticker, days=35)
+        df = fetch_intraday_history_5m_with_fallback(schwab, ticker, days=90)
         if df is None or len(df) == 0:
             cache[key] = None
         else:
@@ -161,11 +161,17 @@ def main() -> int:
     ap.add_argument("--json", type=str, default=None)
     ap.add_argument("--edge-map", action="store_true", default=False,
                     help="Show edge-map: win/loss rate by entry context (trend/time/RSI)")
+    ap.add_argument("--score", action="store_true", default=False,
+                    help="Score each trade on sentiment/advisability/process/outcome; "
+                         "emit output/trades/scored_90d.json + report_90d.md")
     args = ap.parse_args()
 
     acc = SchwabAccounts()
     end = datetime.now(timezone.utc)
-    txns = acc.transactions(end - timedelta(days=30), end)
+    # Fetch a buffer beyond the analysis window so multiday round-trips whose
+    # entry precedes the window still match against their closing fill.
+    fetch_days = max(args.days, 30) + 14
+    txns = acc.transactions(end - timedelta(days=fetch_days), end)
     fills = normalize(txns)
     rts, opens = match(fills)
     expired, opens = realize_expired(opens, end.date())
@@ -197,6 +203,10 @@ def main() -> int:
     sources = default_sources()
     schwab = SchwabSource()
     intraday_cache: dict = {}
+
+    # Daily SPX/VIX closes for market-backdrop sentiment (fetched once, reused).
+    spx_daily = _underlying_close(sources, "$SPX") if args.score else None
+    vix_daily = _underlying_close(sources, "$VIX") if args.score else None
 
     # ── helpers ─────────────────────────────────────────────────────────────
     def _structure_short(structure: str) -> str:
@@ -265,9 +275,12 @@ def main() -> int:
                                "mfe_pct": cf.mfe_pct, "mae_pct": cf.mae_pct})
 
     # ── EDGE MAP ─────────────────────────────────────────────────────────────
+    # Computed when --edge-map (to print) OR --score (advisability's edge-rubric
+    # consumes edge_map_out). Printing is gated on --edge-map only.
     edge_map_out: dict = {}
-    if args.edge_map:
-        print("\nEDGE MAP — entry context vs outcome")
+    if args.edge_map or args.score:
+        if args.edge_map:
+            print("\nEDGE MAP — entry context vs outcome")
         annotated_trades = []
         for rt in window:
             price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
@@ -295,6 +308,8 @@ def main() -> int:
         ]:
             em = build_edge_map(annotated_trades, dim_key)
             edge_map_out[dim_key] = em
+            if not args.edge_map:
+                continue
             print(f"\n  {dim_label}")
             unknown_count = em.get("UNKNOWN", {}).get("n", 0)
             for bucket, stats in sorted(em.items()):
@@ -307,6 +322,90 @@ def main() -> int:
             if unknown_count:
                 print(f"    ({unknown_count} trade(s) fell in UNKNOWN — "
                       f"date-rounded timestamps or multiday holds)")
+
+    # ── SCORING ──────────────────────────────────────────────────────────────
+    scored: list = []
+    if args.score:
+        from domain.trades.sentiment import market_backdrop, daily_posture
+        from domain.trades.advisability import edge_rubric, mr_lite, blend
+        from domain.trades.scoring import (
+            letter, exit_discipline, process_grade, outcome_grade,
+        )
+        from domain.mr.vwap import vwap_factor
+        from domain.mr.rsi import rsi_factor
+
+        _empty_bars = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+        disc = {str(f.day): f for f in evaluate(window)}
+        for rt in window:
+            price_ticker = _PRICE_TICKER.get(rt.underlying, rt.underlying)
+            path, entry_relative = _resolve_path(rt, sources, schwab, intraday_cache)
+            is_long_call = rt.structure.endswith("CALL") or rt.structure == "EQUITY"
+
+            # ── sentiment ──
+            if spx_daily is not None and vix_daily is not None:
+                backdrop = market_backdrop(spx_daily, vix_daily, rt.entry_date)
+            else:
+                backdrop = {"regime": "UNKNOWN", "vix_level": "UNKNOWN"}
+            session = _session_close(schwab, price_ticker, rt.exit_date, intraday_cache)
+            # Intraday context (trend/RSI/MR) needs only bars UP TO entry, so gate on
+            # whether the entry timestamp is real — not on hold-window length.
+            has_intraday_entry = _is_real_time(rt.entry_time) and session is not None
+            if has_intraday_entry:
+                trend = _trend_at(rt.entry_time, session)
+                rsib = _rsi_bucket(rt.entry_time, session)
+                resolution = "intraday"
+            else:
+                und = _underlying_close(sources, price_ticker)
+                dp = (daily_posture(und, rt.entry_date) if und is not None
+                      else {"trend": "UNKNOWN", "rsi_bucket": "UNKNOWN"})
+                trend, rsib, resolution = dp["trend"], dp["rsi_bucket"], "daily"
+
+            # ── advisability ──
+            annotation = {"alignment": _edge_alignment(rt.structure, trend),
+                          "rsi_bucket": rsib, "time_bucket": _time_bucket(rt.entry_time)}
+            E = edge_rubric(annotation, edge_map_out) if edge_map_out else None
+            M = None
+            if has_intraday_entry:
+                entry_ts = pd.Timestamp(rt.entry_time)
+                upto = session[session.index <= entry_ts]
+                if len(upto):
+                    bars = pd.DataFrame({"open": upto, "high": upto, "low": upto,
+                                         "close": upto, "volume": 0.0})
+                    vf = vwap_factor(bars, float(upto.iloc[-1]), window=30)
+                    rf = rsi_factor(bars)
+                else:
+                    vf = vwap_factor(_empty_bars, 0.0)
+                    rf = rsi_factor(_empty_bars)
+                vwap_ok = vf.direction != "NONE"
+                M = mr_lite(vf, rf, rt.structure, vwap_ok)["score"]
+            advis = blend(E, M)
+
+            # ── grades ──
+            if path is not None:
+                cf = analyze(rt, is_long_call=is_long_call, underlying_path=path)
+                disc_score = exit_discipline(cf, is_long_call)
+                capture = disc_score
+            else:
+                disc_score, capture = 50.0, 50.0
+            day_flag = disc.get(str(rt.exit_date))
+            revenge = bool(day_flag and day_flag.traded_after_loss)
+            proc = process_grade(advis, disc_score, revenge, rt.added_to_loser)
+            mult = 100.0 if rt.structure != "EQUITY" else 1.0
+            premium = abs(rt.entry_price * rt.qty * mult)
+            out = outcome_grade(rt.realized_pnl, premium, capture)
+
+            scored.append({
+                "symbol": rt.symbol, "pnl": rt.realized_pnl,
+                "sentiment": {"regime": backdrop["regime"],
+                              "vix_level": backdrop["vix_level"],
+                              "instrument_trend": trend, "instrument_rsi": rsib,
+                              "resolution": resolution},
+                "advisability": None if advis is None else round(advis, 1),
+                "process": {"score": None if proc is None else round(proc, 1),
+                            "letter": "n/a" if proc is None else letter(proc)},
+                "outcome": {"score": out, "letter": letter(out)},
+                "flags": {"revenge": revenge, "added_to_loser": rt.added_to_loser},
+            })
 
     if args.json:
         outp = Path(args.json)
@@ -321,6 +420,17 @@ def main() -> int:
             "edge_map": edge_map_out,
         }, indent=2, default=str))
         print(f"\nsaved -> {outp}")
+
+    if args.score:
+        from domain.trades.report import render_report
+        sjson = Path("output/trades/scored_90d.json")
+        sjson.parent.mkdir(parents=True, exist_ok=True)
+        sjson.write_text(json.dumps({"summary": asdict(s), "scored": scored},
+                                    indent=2, default=str))
+        Path("output/trades/report_90d.md").write_text(
+            render_report(asdict(s), scored, n_deep=15))
+        print(f"\nscored -> {sjson} ({len(scored)} trades)")
+        print("report -> output/trades/report_90d.md")
     return 0
 
 
