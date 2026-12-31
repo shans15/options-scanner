@@ -205,7 +205,7 @@ def test_extract_features_returns_feature_scores_with_20_keys():
         yield_10y_score=8.0, vvix_score=8.5, days_to_macro_event=8,
     )
     fs = extract_features(candidate, mc, days_to_earnings=15)
-    assert len(fs.values) == 20
+    assert len(fs.values) == 21
     assert fs.values['tech_setup_type'] == 10.0
     assert fs.values['vol_vix_regime'] == 7.0
     assert fs.values['liq_open_interest'] == 10.0

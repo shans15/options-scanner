@@ -1,0 +1,13 @@
+{
+  "name": "mr_universe",
+  "description": "Intraday MR scanner universe: 4 indices + 26 mega-cap stocks",
+  "tickers": [
+    "SPY", "QQQ", "IWM", "DIA",
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA",
+    "LLY", "UNH", "JNJ", "MRK", "ABBV",
+    "JPM", "BAC", "WFC", "V", "MA",
+    "WMT", "HD", "COST", "PG", "KO", "PEP",
+    "XOM", "CVX",
+    "ORCL"
+  ]
+}

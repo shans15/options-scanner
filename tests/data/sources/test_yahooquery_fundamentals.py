@@ -20,9 +20,11 @@ def test_extract_ticker_row_maps_all_fields():
         {'periodType': 'TTM', 'TotalRevenue': 54_000_000_000, 'DilutedEPS': 1.4, 'EBITDA': 15_400_000_000},
         {'periodType': '12M', 'TotalRevenue': 48_000_000_000, 'DilutedEPS': 1.29, 'EBITDA': 14_000_000_000},
     ]}
-    yq.summary_detail = {'INTC': {
-        'regularMarketPrice': 24.11, 'averageVolume': 29_000_000,
+    yq.summary_detail = {'INTC': {'averageVolume': 29_000_000}}
+    yq.financial_data = {'INTC': {
+        'currentPrice': 24.11, 'totalRevenue': 54_000_000_000, 'ebitda': 15_400_000_000,
     }}
+    yq.price = {'INTC': {'regularMarketPrice': 24.11}}
 
     row = extract_ticker_row(yq, 'INTC', volume_5d_avg=45e6, volume_20d_avg=38e6,
                               price_1y_ago=29.55)
@@ -44,6 +46,8 @@ def test_extract_ticker_row_returns_none_fields_on_missing():
     yq.key_stats = {'X': None}
     yq.income_statement = {'X': None}
     yq.summary_detail = {'X': None}
+    yq.financial_data = {'X': None}
+    yq.price = {'X': None}
 
     row = extract_ticker_row(yq, 'X', volume_5d_avg=None, volume_20d_avg=None,
                               price_1y_ago=None)
@@ -63,6 +67,8 @@ def test_fetch_fundamentals_batch_calls_yahooquery():
         yq_instance.key_stats = {}
         yq_instance.income_statement = {}
         yq_instance.summary_detail = {}
+        yq_instance.financial_data = {}
+        yq_instance.price = {}
         yq_instance.history = MagicMock(return_value=MagicMock(empty=True))
 
         result = fetch_fundamentals_batch(['A', 'B', 'C'], batch_size=2, sleep_seconds=0.0)
