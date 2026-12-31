@@ -26,6 +26,7 @@ from pipeline.earnings import has_earnings_within
 
 from data.sources.yahoo_macro_source import YahooMacroSource
 from domain.equity.vix_regime import compute_vix_context
+from domain.scan.kicker_gate import KickerGateScore, compute_kicker_gate
 
 
 log = logging.getLogger(__name__)
@@ -68,6 +69,7 @@ class ScanResult:
     config: ScanConfig
     candidates: list[ScoredCandidate]
     skipped: dict[str, str]
+    kicker_gate: Optional[KickerGateScore] = None
 
 
 def _expected_profit_when_itm_long(terminal_prices: np.ndarray, contract, strategy) -> float:
@@ -88,12 +90,28 @@ def run_scan(config: ScanConfig, sources_override: Optional[list[DataSource]] = 
     skipped: dict[str, str] = {}
 
     vix_context = None
+    kicker_gate: Optional[KickerGateScore] = None
+    _vix_series = None
     try:
         vix_df = YahooMacroSource().fetch_history('^VIX', period='3mo')
         if not vix_df.empty:
-            vix_context = compute_vix_context(vix_df['close'])
+            _vix_series = vix_df['close']
+            vix_context = compute_vix_context(_vix_series)
     except Exception as exc:
         log.warning("VIX fetch failed (%s); proceeding without vix_regime tag.", exc)
+
+    try:
+        macro = YahooMacroSource()
+        _spy_df = macro.fetch_history('SPY', period='1mo')
+        _xlk_df = macro.fetch_history('XLK', period='1mo')
+        kicker_gate = compute_kicker_gate(
+            vix_series=_vix_series,
+            spy_daily=_spy_df['close'] if not _spy_df.empty else None,
+            xlk_daily=_xlk_df['close'] if not _xlk_df.empty else None,
+            today=config.as_of or config.today,
+        )
+    except Exception as exc:
+        log.warning("Kicker gate computation failed (%s); proceeding without it.", exc)
 
     if config.use_technical_filter:
         setups_by_ticker = filter_by_technicals(universe, sources, as_of=config.as_of)
@@ -167,6 +185,7 @@ def run_scan(config: ScanConfig, sources_override: Optional[list[DataSource]] = 
                 score = composite_score(
                     pop_blended=p_blend, ev=ev, max_adverse_loss=max_adverse,
                     strategy=strategy, regime=regime, mid=contract.mid,
+                    open_interest=contract.open_interest, volume=contract.volume,
                 )
                 label = label_from(score, fr.passed)
 
@@ -205,4 +224,5 @@ def run_scan(config: ScanConfig, sources_override: Optional[list[DataSource]] = 
 
     candidates.sort(key=lambda c: c.composite_score, reverse=True)
     return ScanResult(timestamp=datetime.now(), config=config,
-                      candidates=candidates, skipped=skipped)
+                      candidates=candidates, skipped=skipped,
+                      kicker_gate=kicker_gate)

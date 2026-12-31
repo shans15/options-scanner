@@ -31,6 +31,24 @@ def _print_summary(result) -> None:
         top = result.candidates[0]
         print(f"  Top: {top.contract.ticker} {top.strategy.name} ${top.contract.strike} {top.contract.expiration} score={top.composite_score}")
 
+    kg = getattr(result, 'kicker_gate', None)
+    if kg is not None:
+        bar = "█" * (kg.score // 10) + "░" * (10 - kg.score // 10)
+        print(f"\n  ── MONTHLY KICKER GATE ──────────────────────────────")
+        print(f"  Score : {kg.score}/100  [{bar}]  → {kg.action}")
+        if kg.vix_now is not None:
+            print(f"  VIX   : {kg.vix_now:.1f}")
+        if kg.spy_5d_ret_pct is not None:
+            print(f"  SPY 5d: {kg.spy_5d_ret_pct:+.2f}%")
+        if kg.xlk_vs_spy_pct is not None:
+            print(f"  XLK vs SPY today: {kg.xlk_vs_spy_pct:+.2f}%")
+        events = [e for e, v in [("FOMC", kg.fomc_in_5d), ("CPI", kg.cpi_in_5d), ("NFP", kg.nfp_in_5d)] if v]
+        print(f"  Events in 5d: {', '.join(events) if events else 'none'}")
+        if kg.components:
+            top_pts = sorted(kg.components.items(), key=lambda x: -x[1])[:4]
+            print(f"  Top drivers: {', '.join(f'{k}+{v}' for k, v in top_pts)}")
+        print(f"  ─────────────────────────────────────────────────────")
+
 
 def cmd_scan(args) -> int:
     filters = UniverseFilters(

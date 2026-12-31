@@ -96,6 +96,21 @@ def write_scan(result: ScanResult, output_dir: Path) -> tuple[Path, Path]:
         'skipped': dict(result.skipped),
     }
 
+    kg = getattr(result, 'kicker_gate', None)
+    if kg is not None:
+        payload['kicker_gate'] = {
+            'score': kg.score,
+            'action': kg.action,
+            'vix_now': kg.vix_now,
+            'spy_5d_ret_pct': kg.spy_5d_ret_pct,
+            'xlk_vs_spy_pct': kg.xlk_vs_spy_pct,
+            'fomc_in_5d': kg.fomc_in_5d,
+            'cpi_in_5d': kg.cpi_in_5d,
+            'nfp_in_5d': kg.nfp_in_5d,
+            'components': dict(kg.components),
+            'notes': kg.notes,
+        }
+
     json_path.write_text(json.dumps(payload, indent=2, default=str))
     latest_path.write_text(json.dumps(payload, indent=2, default=str))
     return csv_path, json_path
